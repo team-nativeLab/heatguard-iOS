@@ -93,7 +93,8 @@ struct HGChecklistService {
     private func selectedTeamHeaders() throws -> [String: String] {
         guard let teamID = sessionState.selectedTeamID,
               !teamID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw HGAPIError.configuration("선택된 팀 정보가 없습니다. 팀을 다시 선택한 뒤 시도해주세요.")
+            // 요청 전에 현장 미선택을 알 수 있으면 서버 403과 같은 오류로 맞춰 현장 선택 안내를 띄운다.
+            throw HGAPIError.siteSelectionRequired
         }
         return ["X-Team-Id": teamID]
     }
@@ -198,8 +199,8 @@ enum HGChecklistAPIErrorPresentation {
         switch (statusCode, serverCode) {
         case (403, "TEAM_MEMBERSHIP_REQUIRED"):
             return HGErrorPresentation(
-                title: "팀 권한을 확인해주세요",
-                message: "선택된 팀에서 체크리스트를 사용할 권한이 없어요. 팀을 다시 선택한 뒤 시도해주세요.",
+                title: "현장 권한을 확인해주세요",
+                message: "선택된 현장에서 체크리스트를 사용할 권한이 없어요. 현장을 다시 선택한 뒤 시도해주세요.",
                 diagnosticCode: diagnostic(statusCode, serverCode)
             )
         case (404, "RESOURCE_NOT_FOUND"):
