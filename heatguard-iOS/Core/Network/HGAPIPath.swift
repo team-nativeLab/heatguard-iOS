@@ -22,6 +22,14 @@ enum HGAPIPath {
     static let teamInquiries = "/api/v1/team/inquiries"
     static let teamNotifications = "/api/v1/team/notifications"
 
+    /// 선택된 현장(팀)이 있어야 하는 API인지. 인증·현장 목록·초대 수락·프로필은 현장 선택 전에도 호출된다.
+    static func requiresSelectedSite(_ path: String) -> Bool {
+        guard path == teamHome || path.hasPrefix("\(teamHome)/") else { return false }
+        return ![teamMemberships, "/api/v1/team/invitations", teamProfile].contains {
+            path == $0 || path.hasPrefix("\($0)/")
+        }
+    }
+
     static func teamChecklistItem(id: String) -> String { "\(teamChecklist)/items/\(id)" }
     static func teamRecord(id: String) -> String { "\(teamRecords)/\(id)" }
     static func teamEmergencyCall(id: String) -> String { "\(teamEmergencyCalls)/\(id)" }

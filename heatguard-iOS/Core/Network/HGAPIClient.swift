@@ -96,7 +96,12 @@ struct HGAPIClient {
         }
         let (data, httpResponse) = try await authenticatedData(for: request, requiresAuthentication: requiresAuthentication)
         guard (200 ... 299).contains(httpResponse.statusCode) else {
-            throw responseError(from: data, statusCode: httpResponse.statusCode)
+            throw await failureError(
+                from: data,
+                statusCode: httpResponse.statusCode,
+                path: path,
+                requiresAuthentication: requiresAuthentication
+            )
         }
     }
 
@@ -136,7 +141,12 @@ struct HGAPIClient {
         let (data, httpResponse) = try await authenticatedData(for: request, requiresAuthentication: requiresAuthentication)
 
         guard (200 ... 299).contains(httpResponse.statusCode) else {
-            throw responseError(from: data, statusCode: httpResponse.statusCode)
+            throw await failureError(
+                from: data,
+                statusCode: httpResponse.statusCode,
+                path: path,
+                requiresAuthentication: requiresAuthentication
+            )
         }
 
         do {
@@ -155,6 +165,32 @@ struct HGAPIClient {
         } catch {
             throw HGAPIError.responseDecoding
         }
+    }
+
+    /// 현장(팀) 범위 API의 403은 서버 에러 코드만으로 원인을 알 수 없어서,
+    /// 선택된 현장이 있는지 한 번 더 확인해 "현장 미선택"을 일반 권한 오류와 구분한다.
+    private func failureError(
+        from data: Data,
+        statusCode: Int,
+        path: String,
+        requiresAuthentication: Bool
+    ) async -> HGAPIError {
+        let error = responseError(from: data, statusCode: statusCode)
+        guard requiresAuthentication, statusCode == 403,
+              case let .server(_, _, serverCode) = error, serverCode != "ACCOUNT_DISABLED",
+              HGAPIPath.requiresSelectedSite(path),
+              await isSiteSelectionMissing()
+        else { return error }
+        return .siteSelectionRequired
+    }
+
+    private func isSiteSelectionMissing() async -> Bool {
+        guard let memberships: HGTeamMemberships = try? await get(
+            path: HGAPIPath.teamMemberships,
+            requiresAuthentication: true
+        ) else { return false }
+        guard let selectedTeamID = memberships.selectedTeamID else { return true }
+        return !memberships.items.contains { $0.teamID == selectedTeamID }
     }
 
     private func responseError(from data: Data, statusCode: Int) -> HGAPIError {
@@ -213,6 +249,7 @@ enum HGAPIError: LocalizedError {
     case authenticationRequired
     case invalidResponse
     case responseDecoding
+    case siteSelectionRequired
     case server(message: String, statusCode: Int, serverCode: String?)
 
     var errorDescription: String? {
@@ -225,6 +262,8 @@ enum HGAPIError: LocalizedError {
             return "서버 응답을 처리하지 못했습니다."
         case .responseDecoding:
             return "서버 응답 형식을 처리하지 못했습니다."
+        case .siteSelectionRequired:
+            return "선택된 현장이 없습니다. 현장을 선택한 뒤 다시 시도해주세요."
         }
     }
 
@@ -232,6 +271,8 @@ enum HGAPIError: LocalizedError {
         switch self {
         case .authenticationRequired:
             return "로그인이 필요합니다"
+        case .siteSelectionRequired:
+            return "현장을 선택해주세요"
         case .server(_, _, "INVALID_CREDENTIALS"):
             return "로그인 정보를 확인해주세요"
         case .server(_, _, "ACCOUNT_DISABLED"):
@@ -263,6 +304,8 @@ enum HGAPIError: LocalizedError {
             return "INVALID_RESPONSE"
         case .responseDecoding:
             return "RESPONSE_DECODING"
+        case .siteSelectionRequired:
+            return "SITE_SELECTION_REQUIRED"
         case let .server(_, statusCode, serverCode):
             guard let serverCode, !serverCode.isEmpty else {
                 return "HTTP \(statusCode)"

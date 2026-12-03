@@ -52,6 +52,14 @@ struct HGErrorPresentation: Hashable {
         diagnosticCode = String(describing: type(of: error))
     }
 
+    var isNetworkFailure: Bool {
+        diagnosticCode.hasPrefix("URL_ERROR_")
+    }
+
+    var isSiteSelectionRequired: Bool {
+        diagnosticCode == HGAPIError.siteSelectionRequired.diagnosticCode
+    }
+
     var alertMessage: String {
         "\(message)\n\n오류 코드: \(diagnosticCode)"
     }

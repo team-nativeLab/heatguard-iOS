@@ -135,12 +135,14 @@ struct HeatGuardApp: App {
 
     @MainActor
     private func closeTeamFlow() {
-        showsTeamFlow = false
         startsAccountRegistration = false
         pendingInvitationToken = nil
-        if isAuthenticated {
-            Task { await routeToSelectedTeamIfNeeded() }
+        guard isAuthenticated else {
+            showsTeamFlow = false
+            return
         }
+        // 현장 선택이 확인되기 전에 홈을 먼저 그리면 홈 API가 403으로 실패하므로, 확인 후에만 닫는다.
+        Task { await routeToSelectedTeamIfNeeded() }
     }
 
     @MainActor

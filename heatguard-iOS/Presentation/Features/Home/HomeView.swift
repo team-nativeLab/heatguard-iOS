@@ -116,8 +116,13 @@ struct HomeView: View {
                 SaveSuccessView(result: value, onConfirm: returnToHome)
                     .interactiveDismissDisabled()
             case .failure(let value):
-                SaveFailureView(failure: value, onRetry: { resultSheet = nil }, onTemporarySave: saveTemporaryAndReturn)
-                    .interactiveDismissDisabled()
+                SaveFailureView(
+                    failure: value,
+                    onRetry: { resultSheet = nil },
+                    onTemporarySave: saveTemporaryAndReturn,
+                    onSiteSelection: saveTemporaryAndSelectSite
+                )
+                .interactiveDismissDisabled()
             }
         }
         .sheet(isPresented: $showsWithdrawalCompleted) {
@@ -759,6 +764,21 @@ struct HomeView: View {
         }
     }
 
+    private func saveTemporaryAndSelectSite() {
+        guard let failedDraft else { return }
+
+        do {
+            try HGRecordDraftStore().save(draft: failedDraft, images: failedImages)
+            storedDraft = HGStoredRecordDraft(draft: failedDraft, images: failedImages)
+            clearResumeState()
+            resultSheet = nil
+            flowPath = NavigationPath()
+            onTeamSelectionRequested()
+        } catch {
+            storedDraftError = error.localizedDescription
+        }
+    }
+
     private func resumedDraft(for type: HGRecordType) -> HGRecordDraft? {
         guard isResumingStoredDraft, storedDraft?.draft.type == type else { return nil }
         return storedDraft?.draft
@@ -816,7 +836,12 @@ struct HomeView: View {
                 checklist = loadedDashboard.checklist
             }
         } catch {
-            dashboardError = HGErrorPresentation(error: error)
+            let presentation = HGErrorPresentation(error: error)
+            if presentation.isSiteSelectionRequired {
+                onTeamSelectionRequested()
+            } else {
+                dashboardError = presentation
+            }
         }
     }
 
