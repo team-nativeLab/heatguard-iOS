@@ -6,6 +6,11 @@ struct ChecklistView: View {
     let times: [String]
     let siteName: String?
     let teamName: String?
+    @State private var selectedTime: String?
+    @State private var rounds: [HGChecklistRoundSummary] = []
+    @State private var selectedRound: HGChecklistRound?
+    @State private var selectedRoundIndex = 0
+    @State private var now = Date()
     private let service: HGChecklistService
     private let onProgressChanged: (Int, Int) -> Void
 
@@ -14,19 +19,19 @@ struct ChecklistView: View {
     @State private var loadFailed = false
     @State private var updatingItemIDs: Set<String> = []
     @State private var error: HGErrorPresentation?
-    @State private var selectedTimeIndex = 0
-    @State private var now = Date()
 
     init(
         times: [String],
         siteName: String?,
         teamName: String?,
+        selectedTime: String? = nil,
         service: HGChecklistService = HGChecklistService(),
         onProgressChanged: @escaping (Int, Int) -> Void = { _, _ in }
     ) {
         self.times = times
         self.siteName = siteName
         self.teamName = teamName
+        _selectedTime = State(initialValue: selectedTime)
         self.service = service
         self.onProgressChanged = onProgressChanged
     }
@@ -41,13 +46,6 @@ struct ChecklistView: View {
                     summaryCard()
 
                     schedule()
-
-                    if !times.isEmpty {
-                        Text(selectedTimeCaption)
-                            .font(HGFont.medium(12, relativeTo: .caption))
-                            .foregroundStyle(HGColor.secondaryText)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
 
                     Text("관리자가 설정한 항목이에요. 확인한 항목을 눌러 체크하세요.")
                         .font(HGFont.medium(12, relativeTo: .caption))
@@ -80,11 +78,13 @@ struct ChecklistView: View {
         }
         .background(HGColor.appBackground)
         .hgRouteNavigationHeader(title: "체크리스트")
-        .task { await loadItems() }
+        .task { await loadRounds() }
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled else { break }
                 now = Date()
+                await refreshRoundStatuses()
             }
         }
         .alert(
@@ -96,7 +96,7 @@ struct ChecklistView: View {
         ) {
             if loadFailed {
                 Button("다시 시도") {
-                    Task { await loadItems() }
+                    Task { await loadRounds() }
                 }
             }
             Button("확인", role: .cancel) {}
@@ -106,31 +106,17 @@ struct ChecklistView: View {
     }
 
     private var checkedCount: Int {
-        items.filter(\.checked).count
+        selectedRound?.items.filter(\.checked).count ?? 0
     }
 
     private var isComplete: Bool {
-        !items.isEmpty && checkedCount == items.count
-    }
-
-    private var isSelectedTimeComplete: Bool {
-        isComplete
-    }
-
-    private var selectedTimeMissed: Bool {
-        guard times.indices.contains(selectedTimeIndex), let minute = minuteValue(for: times[selectedTimeIndex]) else { return false }
-        return minute < currentMinute && !isSelectedTimeComplete
-    }
-
-    private var activeMinute: Int? {
-        let scheduled = times.compactMap(minuteValue).sorted()
-        return scheduled.first(where: { $0 >= currentMinute }) ?? scheduled.last
+        selectedRound?.isComplete ?? false
     }
 
     private var buttonTitle: String {
         if isLoading { return "체크 항목 불러오는 중..." }
-        guard !items.isEmpty else { return "체크 항목 없음" }
-        return isComplete ? "체크 완료" : "체크 완료 (\(checkedCount)/\(items.count))"
+        guard let selectedRound, !selectedRound.items.isEmpty else { return "체크 항목 없음" }
+        return isComplete ? "체크 완료" : "체크 완료 (\(checkedCount)/\(selectedRound.totalItems))"
     }
 
     private var locationSubtitle: String {
@@ -140,9 +126,76 @@ struct ChecklistView: View {
         return names.isEmpty ? "오늘 확인할 체크 항목" : names.joined(separator: " · ")
     }
 
+    private var currentMinute: Int {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Seoul") ?? .current
+        let components = calendar.dateComponents([.hour, .minute], from: now)
+        return (components.hour ?? 0) * 60 + (components.minute ?? 0)
+    }
+
+    private var today: String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "Asia/Seoul")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: now)
+    }
+
+    private var preferredRoundIndex: Int {
+        guard !rounds.isEmpty else { return 0 }
+        if let inProgress = rounds.firstIndex(where: { $0.status == .inProgress }) { return inProgress }
+        if let upcoming = rounds.firstIndex(where: {
+            $0.status == .scheduled && (roundDate($0.startsAt)?.timeIntervalSince(now) ?? -.infinity) >= 0
+        }) { return upcoming }
+        return rounds.indices.last ?? 0
+    }
+
+    private var selectedRoundStatusColor: Color {
+        guard let selectedRound else { return HGColor.secondaryText }
+        return statusColor(selectedRound.status)
+    }
+
     private var selectedTimeCaption: String {
-        guard times.indices.contains(selectedTimeIndex) else { return "오늘 체크 항목" }
-        return "\(formatTime(times[selectedTimeIndex])) 기준 체크"
+        guard let selectedRound else { return "오늘 체크 항목" }
+        return "\(displayRoundTime(selectedRound.startsAt)) · \(selectedRound.checkedItems)/\(selectedRound.totalItems) 완료"
+    }
+
+    private func statusColor(_ status: HGChecklistRoundStatus) -> Color {
+        switch status {
+        case .completed, .inProgress: HGColor.primary
+        case .missed: HGColor.error
+        case .scheduled: HGColor.secondaryText
+        }
+    }
+
+    private func roundAccessibilityLabel(for round: HGChecklistRoundSummary) -> String {
+        let time = displayRoundTime(round.startsAt)
+        return "\(time) \(round.status.rawValue) \(round.checkedItems)/\(round.totalItems)"
+    }
+
+    private func connectorColor(for status: HGChecklistRoundStatus) -> Color {
+        switch status {
+        case .completed: HGColor.primary
+        case .missed: HGColor.error
+        case .inProgress, .scheduled: HGColor.homeTimelineLine
+        }
+    }
+
+    private func roundDate(_ value: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: value) { return date }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: value)
+    }
+
+    private func displayRoundTime(_ value: String) -> String {
+        guard let date = roundDate(value) else { return formatTime(value) }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ko_KR")
+        formatter.timeZone = TimeZone(identifier: "Asia/Seoul")
+        formatter.dateFormat = "HH시"
+        return formatter.string(from: date)
     }
 
     private func formatTime(_ rawTime: String) -> String {
@@ -175,15 +228,12 @@ struct ChecklistView: View {
 
                 Spacer(minLength: 8)
 
-                Text(isSelectedTimeComplete ? "완료" : (selectedTimeMissed ? "미완료" : "진행 중"))
+                Text(selectedRound?.status == .missed ? "미완료" : (isComplete ? "완료" : "진행 중"))
                     .font(HGFont.medium(11, relativeTo: .caption))
-                    .foregroundStyle(isSelectedTimeComplete ? HGColor.primary : (selectedTimeMissed ? HGColor.error : HGColor.primary))
+                    .foregroundStyle(selectedRoundStatusColor)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(
-                        HGColor.photoSelectionBackground,
-                        in: Capsule()
-                    )
+                    .background(HGColor.photoSelectionBackground, in: Capsule())
             }
 
             Text(locationSubtitle)
@@ -204,7 +254,7 @@ struct ChecklistView: View {
             .animation(.easeInOut(duration: 0.2), value: checkedCount)
 
             HStack {
-                Text(isLoading ? "체크 항목 불러오는 중" : "체크리스트 \(checkedCount) / \(items.count) 완료")
+                Text(isLoading ? "체크 항목 불러오는 중" : "체크리스트 \(checkedCount) / \(selectedRound?.totalItems ?? 0) 완료")
             }
             .font(HGFont.medium(12, relativeTo: .caption))
             .foregroundStyle(HGColor.primary)
@@ -215,14 +265,14 @@ struct ChecklistView: View {
     }
 
     private var progress: CGFloat {
-        guard !items.isEmpty else { return 0 }
-        return CGFloat(checkedCount) / CGFloat(items.count)
+        guard let selectedRound, selectedRound.totalItems > 0 else { return 0 }
+        return CGFloat(selectedRound.checkedItems) / CGFloat(selectedRound.totalItems)
     }
 
     @ViewBuilder
     private func schedule() -> some View {
-        if times.isEmpty {
-            Text("체크 시간이 설정되지 않았어요.")
+        if rounds.isEmpty {
+            Text("오늘 체크 회차가 설정되지 않았어요.")
                 .font(HGFont.regular(11, relativeTo: .caption2))
                 .foregroundStyle(HGColor.secondaryText)
                 .frame(maxWidth: .infinity, minHeight: 34)
@@ -230,87 +280,68 @@ struct ChecklistView: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 0) {
-                        ForEach(Array(times.enumerated()), id: \.offset) { index, time in
-                            let isSelected = selectedTimeIndex == index
-                            let minute = minuteValue(for: time)
-                            let isMissed = minute.map { $0 < currentMinute } ?? false
-                            let isCurrent = minute == activeMinute
-                            let stateColor = isCurrent ? HGColor.primary : (isMissed ? HGColor.error : HGColor.secondaryText)
+                        ForEach(Array(rounds.enumerated()), id: \.element.id) { index, round in
+                            let isSelected = selectedRoundIndex == index
+                            let color = statusColor(round.status)
 
                             Button {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    selectedTimeIndex = index
-                                }
+                                selectedRoundIndex = index
+                                selectedTime = displayRoundTime(round.startsAt)
+                                Task { await selectRound(at: index) }
                             } label: {
                                 VStack(spacing: 7) {
                                     ZStack {
                                         if isSelected {
-                                            Circle().fill(stateColor.opacity(0.16)).frame(width: 28, height: 28)
+                                            Circle().fill(color.opacity(0.16)).frame(width: 28, height: 28)
                                         }
                                         Circle()
-                                            .fill(isSelected ? stateColor : HGColor.surface)
+                                            .fill(round.status == .scheduled ? HGColor.surface : color)
                                             .frame(width: isSelected ? 16 : 12, height: isSelected ? 16 : 12)
-                                        if !isSelected {
-                                            Circle().stroke(stateColor, lineWidth: 1.5).frame(width: 12, height: 12)
+                                        if round.status == .scheduled {
+                                            Circle()
+                                                .stroke(color, lineWidth: 1.5)
+                                                .frame(width: isSelected ? 16 : 12, height: isSelected ? 16 : 12)
+                                        } else if round.status == .completed {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 7, weight: .bold))
+                                                .foregroundStyle(.white)
                                         }
                                     }
-                                    Text(displayHour(time))
+                                    Text(displayRoundTime(round.startsAt))
                                         .font(isSelected ? HGFont.bold(13, relativeTo: .caption) : HGFont.medium(12, relativeTo: .caption))
-                                        .foregroundStyle(stateColor)
+                                        .foregroundStyle(color)
                                 }
-                                .frame(maxWidth: .infinity)
+                                .frame(width: 58)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .id(index)
-                            .accessibilityLabel("\(formatTime(time))\(isMissed ? ", 미완료" : "")")
+                            .id(round.id)
+                            .accessibilityLabel(roundAccessibilityLabel(for: round))
                             .accessibilityAddTraits(isSelected ? .isSelected : [])
 
-                            if index < times.count - 1 {
-                                let connectorColor = isMissed ? HGColor.error : HGColor.homeTimelineLine
+                            if index < rounds.count - 1 {
                                 Rectangle()
-                                    .fill(connectorColor)
-                                    .frame(height: 2)
-                                    .frame(maxWidth: .infinity)
+                                    .fill(connectorColor(for: round.status))
+                                    .frame(width: 28, height: 2)
                                     .offset(y: -10)
                             }
                         }
                     }
+                    .padding(.horizontal, 12)
                 }
-                .frame(height: 48)
+                .frame(height: 52)
                 .onAppear {
-                    selectedTimeIndex = currentTimeIndex
-                    proxy.scrollTo(currentTimeIndex, anchor: .center)
+                    guard rounds.indices.contains(selectedRoundIndex) else { return }
+                    proxy.scrollTo(rounds[selectedRoundIndex].id, anchor: .center)
                 }
-                .onChange(of: currentTimeIndex) { _, newValue in
+                .onChange(of: selectedRoundIndex) { _, newValue in
+                    guard rounds.indices.contains(newValue) else { return }
                     withAnimation(.easeInOut(duration: 0.25)) {
-                        selectedTimeIndex = newValue
-                        proxy.scrollTo(newValue, anchor: .center)
+                        proxy.scrollTo(rounds[newValue].id, anchor: .center)
                     }
                 }
             }
         }
-    }
-
-    private var currentMinute: Int {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "Asia/Seoul") ?? .current
-        let components = calendar.dateComponents([.hour, .minute], from: now)
-        return (components.hour ?? 0) * 60 + (components.minute ?? 0)
-    }
-
-    private var currentTimeIndex: Int {
-        let sorted = times.enumerated().compactMap { index, time -> (Int, Int)? in
-            minuteValue(for: time).map { (index, $0) }
-        }.sorted { $0.1 < $1.1 }
-        guard !sorted.isEmpty else { return 0 }
-        guard let next = sorted.first(where: { $0.1 >= currentMinute }) else { return sorted.last?.0 ?? 0 }
-        return next.0
-    }
-
-    private func displayHour(_ rawTime: String) -> String {
-        guard let minute = minuteValue(for: rawTime) else { return rawTime }
-        return String(format: "%02d시", minute / 60)
     }
 
     @ViewBuilder
@@ -326,7 +357,7 @@ struct ChecklistView: View {
                     .font(HGFont.regular(13, relativeTo: .subheadline))
                     .foregroundStyle(HGColor.secondaryText)
                 if loadFailed {
-                    Button("다시 시도") { Task { await loadItems() } }
+                    Button("다시 시도") { Task { await loadRounds() } }
                         .font(HGFont.semiBold(13, relativeTo: .caption))
                         .foregroundStyle(HGColor.primary)
                 }
@@ -334,16 +365,16 @@ struct ChecklistView: View {
             .frame(maxWidth: .infinity, minHeight: min(rowHeight * 3, 150))
         } else {
             VStack(spacing: 0) {
-                ForEach(items) { item in
+                ForEach(selectedRound?.items ?? []) { item in
                     HGChecklistItemRow(
                         item: item,
                         isSaving: updatingItemIDs.contains(item.id),
                         height: rowHeight
                     ) {
-                        Task { await toggle(item) }
+                        Task { await toggleRoundItem(item) }
                     }
 
-                    if item.id != items.last?.id {
+                    if item.id != selectedRound?.items.last?.id {
                         Divider()
                             .overlay(HGColor.inputBorder)
                     }
@@ -360,67 +391,142 @@ struct ChecklistView: View {
     }
 
     @MainActor
-    private func loadItems() async {
+    private func loadRounds() async {
         isLoading = true
         loadFailed = false
         error = nil
         defer { isLoading = false }
 
         do {
-            items = try await service.fetchItems()
+            let response = try await service.fetchRounds(date: today)
+            rounds = response.items
+            selectedRoundIndex = preferredRoundIndex
+            await loadSelectedRound()
             publishProgress()
         } catch is CancellationError {
             return
         } catch {
             loadFailed = true
-            self.error = HGErrorPresentation(error: error)
+            self.error = HGChecklistAPIErrorPresentation.make(from: error)
         }
     }
 
     @MainActor
-    private func toggle(_ item: HGChecklistItem) async {
-        guard !updatingItemIDs.contains(item.id),
-              let index = items.firstIndex(where: { $0.id == item.id }) else { return }
-
-        let previousValue = items[index].checked
-        items[index] = HGChecklistItem(id: item.id, text: item.text, checked: !previousValue)
-        updatingItemIDs.insert(item.id)
-        publishProgress()
+    private func refreshRoundStatuses() async {
+        guard !rounds.isEmpty, !isLoading, updatingItemIDs.isEmpty else { return }
 
         do {
-            let response = try await service.update(itemID: item.id, isChecked: !previousValue)
-            if let updatedIndex = items.firstIndex(where: { $0.id == item.id }) {
-                items[updatedIndex] = HGChecklistItem(
-                    id: item.id,
-                    text: item.text,
-                    checked: response.checked
-                )
+            let response = try await service.fetchRounds(date: today)
+            let previouslySelectedID = selectedRound?.roundId
+            let previousStatus = selectedRound?.status
+            rounds = response.items
+            guard !rounds.isEmpty else {
+                selectedRoundIndex = 0
+                selectedRound = nil
+                publishProgress()
+                return
             }
-        } catch is CancellationError {
-            restore(item, checked: previousValue)
-        } catch {
-            restore(item, checked: previousValue)
-            loadFailed = false
-            self.error = HGErrorPresentation(error: error)
-        }
 
+            guard let previouslySelectedID,
+                  let refreshedIndex = rounds.firstIndex(where: { $0.id == previouslySelectedID }) else {
+                selectedRoundIndex = preferredRoundIndex
+                selectedRound = try await service.fetchRound(
+                    id: rounds[selectedRoundIndex].id,
+                    date: today
+                )
+                publishProgress()
+                return
+            }
+
+            let refreshedStatus = rounds[refreshedIndex].status
+            if refreshedStatus == .missed || refreshedStatus == .completed {
+                selectedRoundIndex = HGChecklistRoundAutoAdvance.nextIndex(
+                    after: refreshedIndex,
+                    in: rounds
+                ) ?? preferredRoundIndex
+            } else {
+                selectedRoundIndex = refreshedIndex
+            }
+
+            let targetRound = rounds[selectedRoundIndex]
+            if targetRound.id != previouslySelectedID || refreshedStatus != previousStatus {
+                selectedRound = try await service.fetchRound(id: targetRound.id, date: today)
+            }
+            publishProgress()
+        } catch is CancellationError {
+            return
+        } catch {
+            // Keep the last successful timeline visible; the next poll retries the server.
+        }
+    }
+
+    @MainActor
+    private func loadSelectedRound() async {
+        guard rounds.indices.contains(selectedRoundIndex) else {
+            selectedRound = nil
+            return
+        }
+        do {
+            selectedRound = try await service.fetchRound(id: rounds[selectedRoundIndex].id, date: today)
+            publishProgress()
+        } catch {
+            loadFailed = true
+            self.error = HGChecklistAPIErrorPresentation.make(from: error)
+        }
+    }
+
+    @MainActor
+    private func selectRound(at index: Int) async {
+        guard rounds.indices.contains(index) else { return }
+        selectedRoundIndex = index
+        isLoading = true
+        defer { isLoading = false }
+        await loadSelectedRound()
+    }
+
+    @MainActor
+    private func toggleRoundItem(_ item: HGChecklistRound.Item) async {
+        guard let round = selectedRound,
+              !updatingItemIDs.contains(item.id),
+              let currentItem = round.items.first(where: { $0.id == item.id }) else { return }
+        updatingItemIDs.insert(item.id)
+        do {
+            let refreshed = try await service.updateRoundItem(
+                roundID: round.roundId,
+                itemID: item.id,
+                isChecked: !currentItem.checked,
+                date: round.date
+            )
+            selectedRound = refreshed.round
+            rounds = refreshed.rounds.items
+            if let updatedIndex = rounds.firstIndex(where: { $0.id == refreshed.round.roundId }) {
+                selectedRoundIndex = updatedIndex
+            }
+        } catch {
+            self.error = HGChecklistAPIErrorPresentation.make(from: error)
+        }
         updatingItemIDs.remove(item.id)
         publishProgress()
     }
 
-    private func restore(_ item: HGChecklistItem, checked: Bool) {
-        guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
-        items[index] = HGChecklistItem(id: item.id, text: item.text, checked: checked)
-    }
-
     private func publishProgress() {
-        onProgressChanged(checkedCount, items.count)
+        onProgressChanged(
+            rounds.reduce(0) { $0 + $1.checkedItems },
+            rounds.reduce(0) { $0 + $1.totalItems }
+        )
     }
+}
 
+enum HGChecklistRoundAutoAdvance {
+    static func nextIndex(after index: Int, in rounds: [HGChecklistRoundSummary]) -> Int? {
+        let followingIndices = rounds.indices.filter { $0 > index }
+        return followingIndices.first(where: { rounds[$0].status == .inProgress })
+            ?? followingIndices.first(where: { rounds[$0].status == .scheduled })
+    }
 }
 
 private struct HGChecklistItemRow: View {
-    let item: HGChecklistItem
+    let item: HGChecklistRound.Item
     let isSaving: Bool
     let height: CGFloat
     let action: () -> Void

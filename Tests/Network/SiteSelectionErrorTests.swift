@@ -15,7 +15,7 @@ final class SiteSelectionErrorTests: XCTestCase {
         XCTAssertFalse(HGAPIPath.requiresSelectedSite(HGAPIPath.teamMemberships))
         XCTAssertFalse(HGAPIPath.requiresSelectedSite(HGAPIPath.teamMembershipSelect(id: "team")))
         XCTAssertFalse(HGAPIPath.requiresSelectedSite(HGAPIPath.teamInvitationAccept))
-        XCTAssertFalse(HGAPIPath.requiresSelectedSite(HGAPIPath.teamProfile))
+        XCTAssertFalse(HGAPIPath.requiresSelectedSite(HGAPIPath.teamWeather))
     }
 
     func testForbiddenWithoutSelectedSiteBecomesSiteSelectionError() async throws {

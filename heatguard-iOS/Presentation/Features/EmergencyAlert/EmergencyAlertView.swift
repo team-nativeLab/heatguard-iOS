@@ -24,29 +24,22 @@ struct EmergencyAlertView: View {
     }
 
     var body: some View {
-        HGStatusPopup(title: "긴급 호출") {
-            emergencyNotice
-                .padding(.top, 33)
-
+        HGStatusPopup(title: "긴급 호출", height: HGEmergencyPopupLayout.popupHeight) {
             callPrompt
-                .padding(.top, 17)
+                .padding(.top, HGEmergencyPopupLayout.contentTopPadding)
 
             contactCard
-                .padding(.top, 28)
+                .padding(.top, HGEmergencyPopupLayout.contactCardTopPadding)
         } actions: {
             HGSecondaryButton(title: isCalling ? "호출 중..." : "호출하기", action: onCall)
                 .disabled(isCalling)
-                .padding(.horizontal, 28)
+                .padding(.horizontal, HGEmergencyPopupLayout.actionHorizontalPadding)
         }
         .alert(error?.title ?? "본사 전화 오류", isPresented: errorAlert) {
             Button("확인", role: .cancel) {}
         } message: {
             Text(error?.alertMessage ?? "")
         }
-    }
-
-    private var emergencyNotice: some View {
-        HGEmergencyNotice()
     }
 
     private var callPrompt: some View {

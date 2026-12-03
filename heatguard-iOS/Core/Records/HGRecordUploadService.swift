@@ -7,19 +7,18 @@ struct HGRecordUploadService {
 
     init(
         client: HGAPIClient = HGAPIClient(),
-        session: URLSession = .shared
+        session: URLSession = HGExternalUploadSession.shared
     ) {
         self.client = client
         self.session = session
     }
 
     func save(_ draft: HGRecordDraft, images: [UIImage]) async throws -> HGRecordSaveResult {
-        let photos = try images.map(HGUploadPhoto.init)
-        guard (1 ... 2).contains(photos.count) else {
+        guard images.count <= 2, !images.isEmpty || draft.type == .thermometer else {
             throw HGRecordUploadError.photoCount
         }
-
-        let destinations = try await prepareAndUpload(photos)
+        let photos = try images.map(HGUploadPhoto.init)
+        let destinations = photos.isEmpty ? [] : try await prepareAndUpload(photos)
 
         let response: HGRecordSaveResponse = try await client.send(
             HGRecordSaveRequest(
@@ -42,13 +41,17 @@ struct HGRecordUploadService {
         )
 
         let photoVerification: HGRecordPhotoVerification
-        do {
-            let detail = try await HGRecordHistoryService(client: client).fetchDetail(id: response.recordID)
-            photoVerification = .checked(photoURLCount: detail.photoURLs.count)
-        } catch {
-            // The record is already saved. Keep it as a partial success so retrying
-            // cannot create a duplicate record just because verification failed.
-            photoVerification = .unavailable(diagnosticCode: Self.diagnosticCode(for: error))
+        if photos.isEmpty {
+            photoVerification = .checked(photoURLCount: 0)
+        } else {
+            do {
+                let detail = try await HGRecordHistoryService(client: client).fetchDetail(id: response.recordID)
+                photoVerification = .checked(photoURLCount: detail.photoURLs.count)
+            } catch {
+                // The record is already saved. Keep it as a partial success so retrying
+                // cannot create a duplicate record just because verification failed.
+                photoVerification = .unavailable(diagnosticCode: Self.diagnosticCode(for: error))
+            }
         }
 
         return HGRecordSaveResult(
@@ -93,7 +96,9 @@ struct HGRecordUploadService {
         for attempt in 0 ... 1 {
             try Task.checkCancellation()
             let response: HGUploadURLResponse = try await client.send(
-                HGUploadURLRequest(files: photos.map(HGUploadFileRequest.init)),
+                HGUploadURLRequest(
+                    files: photos.map(HGUploadFileRequest.init(photo:))
+                ),
                 method: "POST",
                 path: HGAPIPath.teamUploads,
                 requiresAuthentication: true
@@ -125,19 +130,33 @@ struct HGRecordUploadService {
             guard let requiredHeaders = destination.requiredHeaders else {
                 throw HGRecordUploadError.requiredHeadersMissing
             }
+            guard let contentType = requiredHeaders.first(where: {
+                $0.key.caseInsensitiveCompare("Content-Type") == .orderedSame
+            })?.value, contentType == photo.contentType else {
+                throw HGRecordUploadError.uploadPreparation
+            }
+            if let contentLength = requiredHeaders.first(where: {
+                $0.key.caseInsensitiveCompare("Content-Length") == .orderedSame
+            })?.value, Int(contentLength) != photo.data.count {
+                throw HGRecordUploadError.uploadPreparation
+            }
             for (name, value) in requiredHeaders {
                 request.setValue(value, forHTTPHeaderField: name)
             }
 
-            let (_, response) = try await session.upload(for: request, from: photo.data)
+            let (responseData, response) = try await session.upload(for: request, from: photo.data)
             guard let httpResponse = response as? HTTPURLResponse else {
                 throw HGRecordUploadError.uploadFailed(statusCode: nil)
             }
             guard (200 ... 299).contains(httpResponse.statusCode) else {
-                if httpResponse.statusCode == 403, expiresAt <= .now {
+                if httpResponse.statusCode == 403,
+                   expiresAt <= .now || HGS3UploadErrorResponse.isExpired(responseData) {
                     throw HGRecordUploadError.uploadExpired
                 }
-                throw HGRecordUploadError.uploadFailed(statusCode: httpResponse.statusCode)
+                throw HGRecordUploadError.uploadFailed(
+                    statusCode: httpResponse.statusCode,
+                    s3Details: HGS3UploadErrorResponse.details(responseData)
+                )
             }
         }
     }
@@ -288,18 +307,25 @@ enum HGRecordUploadError: LocalizedError {
     case uploadExpired
     case uploadPreparation
     case requiredHeadersMissing
-    case uploadFailed(statusCode: Int?)
+    case uploadFailed(statusCode: Int?, s3Details: HGS3UploadErrorDetails? = nil)
 
     var errorDescription: String? {
         switch self {
-        case .teamUnavailable: "기록할 팀 정보를 찾지 못했습니다."
-        case .photoCount: "사진은 1~2장 선택해주세요."
-        case .photoEncoding: "선택한 사진을 처리하지 못했습니다."
-        case .photoTooLarge: "사진은 장당 5MiB 이하로 선택해주세요."
-        case .uploadExpired: "사진 업로드 시간이 만료됐습니다. 다시 저장해주세요."
-        case .uploadPreparation: "사진 업로드를 준비하지 못했습니다."
-        case .requiredHeadersMissing: "업로드 서버가 필요한 사진 전송 정보를 주지 않았습니다."
-        case .uploadFailed: "사진 업로드에 실패했습니다."
+        case .teamUnavailable: return "기록할 팀 정보를 찾지 못했습니다."
+        case .photoCount: return "사진은 1~2장 선택해주세요."
+        case .photoEncoding: return "선택한 사진을 처리하지 못했습니다."
+        case .photoTooLarge: return "사진은 장당 5MiB 이하로 선택해주세요."
+        case .uploadExpired: return "사진 업로드 시간이 만료됐습니다. 다시 저장해주세요."
+        case .uploadPreparation: return "사진 업로드를 준비하지 못했습니다."
+        case .requiredHeadersMissing: return "업로드 서버가 필요한 사진 전송 정보를 주지 않았습니다."
+        case let .uploadFailed(_, s3Details):
+            guard let s3Details else { return "사진 업로드에 실패했습니다." }
+            let details = [
+                s3Details.code.map { "Code: \($0)" },
+                s3Details.message.map { "Message: \($0)" },
+                s3Details.requestID.map { "RequestId: \($0)" }
+            ].compactMap { $0 }
+            return details.isEmpty ? "사진 업로드에 실패했습니다." : "사진 업로드에 실패했습니다.\n\(details.joined(separator: "\n"))"
         }
     }
 
@@ -312,7 +338,7 @@ enum HGRecordUploadError: LocalizedError {
         case .uploadExpired: "UPLOAD_EXPIRED"
         case .uploadPreparation: "UPLOAD_PREPARATION"
         case .requiredHeadersMissing: "UPLOAD_HEADERS_MISSING"
-        case let .uploadFailed(statusCode):
+        case let .uploadFailed(statusCode, _):
             statusCode.map { "S3_UPLOAD_HTTP_\($0)" } ?? "S3_UPLOAD_FAILED"
         }
     }

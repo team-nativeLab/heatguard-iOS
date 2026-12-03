@@ -5,6 +5,17 @@ import XCTest
 
 @MainActor
 final class HGProfilePhotoDownloadTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        // 프로필 사진 메모리 캐시가 남아 있으면 다운로드 경로를 건너뛰므로 테스트마다 비운다.
+        HGProfilePhotoCache.shared.clear()
+    }
+
+    override func tearDown() {
+        HGProfilePhotoCache.shared.clear()
+        super.tearDown()
+    }
+
     func testLoadsAndDownsamplesHttpsPhoto() async throws {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1

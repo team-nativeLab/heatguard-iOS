@@ -5,17 +5,24 @@ struct HGProfilePhotoService {
     private let client: HGAPIClient
     private let session: URLSession
 
-    init(client: HGAPIClient = HGAPIClient(), session: URLSession = .shared) {
+    init(client: HGAPIClient = HGAPIClient(), session: URLSession = HGExternalUploadSession.shared) {
         self.client = client
         self.session = session
     }
 
     func loadPhoto() async throws -> UIImage? {
+        if let data = HGProfilePhotoCache.shared.cachedData(), let image = UIImage(data: data) {
+            return image
+        }
+
         let response: HGProfilePhotoResponse = try await client.get(
             path: HGAPIPath.teamProfilePhoto,
             requiresAuthentication: true
         )
-        guard let rawURL = response.photoURL else { return nil }
+        guard let rawURL = response.photoURL else {
+            HGProfilePhotoCache.shared.clear()
+            return nil
+        }
         guard let url = URL(string: rawURL), url.scheme?.lowercased() == "https" else {
             throw HGProfilePhotoError.invalidURL
         }
@@ -42,7 +49,9 @@ struct HGProfilePhotoService {
             }
             data.append(byte)
         }
-        return try HGImageProcessing.downsampledImage(from: data)
+        let image = try HGImageProcessing.downsampledImage(from: data)
+        HGProfilePhotoCache.shared.store(data)
+        return image
     }
 
     func uploadPhoto(_ image: UIImage) async throws {
@@ -51,6 +60,7 @@ struct HGProfilePhotoService {
             try Task.checkCancellation()
             do {
                 try await uploadPhotoData(data)
+                HGProfilePhotoCache.shared.store(data)
                 return
             } catch HGProfilePhotoError.uploadExpired where attempt == 0 {
                 continue
@@ -89,9 +99,17 @@ struct HGProfilePhotoService {
 
         let response: URLResponse
         do {
-            (_, response) = try await session.upload(for: request, from: data)
+            let (responseData, urlResponse) = try await session.upload(for: request, from: data)
+            response = urlResponse
+            if let httpResponse = response as? HTTPURLResponse,
+               httpResponse.statusCode == 403,
+               expiresAt <= .now || HGS3UploadErrorResponse.isExpired(responseData) {
+                throw HGProfilePhotoError.uploadExpired
+            }
         } catch is CancellationError {
             throw CancellationError()
+        } catch HGProfilePhotoError.uploadExpired {
+            throw HGProfilePhotoError.uploadExpired
         } catch {
             throw HGProfilePhotoError.uploadFailed(statusCode: nil)
         }
@@ -121,10 +139,51 @@ struct HGProfilePhotoService {
             path: HGAPIPath.teamProfilePhoto,
             requiresAuthentication: true
         )
+        HGProfilePhotoCache.shared.clear()
     }
 
     private static func jpegData(from image: UIImage) throws -> Data {
         try HGImageProcessing.jpegData(from: image, maximumByteCount: 5 * 1_024 * 1_024)
+    }
+}
+
+final class HGProfilePhotoCache: @unchecked Sendable {
+    static let shared = HGProfilePhotoCache()
+
+    private let lock = NSLock()
+    private var imageData: Data?
+    private var expirationDate: Date?
+
+    private init() {}
+
+    func cachedData() -> Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let expirationDate, expirationDate > .now else {
+            imageData = nil
+            self.expirationDate = nil
+            return nil
+        }
+        return imageData
+    }
+
+    func cachedImage() -> UIImage? {
+        guard let data = cachedData() else { return nil }
+        return UIImage(data: data)
+    }
+
+    func store(_ data: Data) {
+        lock.lock()
+        defer { lock.unlock() }
+        imageData = data
+        expirationDate = .now.addingTimeInterval(10 * 60)
+    }
+
+    func clear() {
+        lock.lock()
+        defer { lock.unlock() }
+        imageData = nil
+        expirationDate = nil
     }
 }
 

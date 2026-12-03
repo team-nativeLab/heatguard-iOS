@@ -1,13 +1,21 @@
+import OSLog
 import SwiftUI
 import UIKit
 
 struct HomeView: View {
+    private static let weatherLogger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "HeatGuard",
+        category: "WeatherRefresh"
+    )
+
+    @Environment(\.scenePhase) private var scenePhase
     let onSessionEnded: () -> Void
     private let onTeamSelectionRequested: () -> Void
     private let loadsRemoteData: Bool
 
     init(
         initialDashboard: HomeDashboard? = nil,
+        initialProfile: HGTeamProfile? = nil,
         onSessionEnded: @escaping () -> Void = {},
         onTeamSelectionRequested: @escaping () -> Void = {}
     ) {
@@ -15,6 +23,7 @@ struct HomeView: View {
         self.onTeamSelectionRequested = onTeamSelectionRequested
         self.loadsRemoteData = initialDashboard == nil
         _dashboard = State(initialValue: initialDashboard ?? .unavailable)
+        _teamProfile = State(initialValue: initialProfile)
         _checklist = State(initialValue: initialDashboard?.checklist ?? HGChecklistSummary(times: [], checkedCount: nil, totalCount: nil))
         _unreadNotificationCount = State(initialValue: initialDashboard?.unreadNotificationCount ?? 0)
     }
@@ -30,6 +39,7 @@ struct HomeView: View {
     @State private var activeEmergencyCallStatus: HGEmergencyCallStatus?
     @State private var isUpdatingEmergencyCall = false
     @State private var emergencyStatusError: HGErrorPresentation?
+    @State private var hasRequestedTeamSelection = false
     @State private var pendingRecordType: RecordType?
     @State private var flowPath = NavigationPath()
     @State private var dashboard = HomeDashboard.unavailable
@@ -41,12 +51,18 @@ struct HomeView: View {
     @State private var withdrawalError: HGErrorPresentation?
     @State private var isLoggingOut = false
     @State private var checklist = HGChecklistSummary(times: [], checkedCount: nil, totalCount: nil)
+    @State private var checklistRounds: HGChecklistRounds?
+    @State private var now = Date()
     @State private var storedDraft: HGStoredRecordDraft?
     @State private var failedDraft: HGRecordDraft?
     @State private var failedImages: [UIImage] = []
     @State private var isResumingStoredDraft = false
     @State private var showsStoredDraft = false
     @State private var storedDraftError: String?
+    @State private var isRefreshingCurrentLocationWeather = false
+    @State private var lastCurrentLocationWeatherAttemptAt: Date?
+    @State private var staleLocationWeatherFallback: HGCurrentLocationWeatherCacheEntry?
+    @State private var currentLocationWeatherRefreshFailed = false
 
     var body: some View {
         ZStack {
@@ -61,54 +77,71 @@ struct HomeView: View {
     }
 
     private var homeContent: some View {
-        HGFixedContent(compactHeightThreshold: HGLayout.homeCompactHeightThreshold) { isCompactFixedLayout in
-            VStack(spacing: 0) {
-                header
-                weatherSummary(isCompact: isCompactFixedLayout)
-                    .padding(.top, isCompactFixedLayout ? 8 : 15)
-                sectionLabel("데이터 기록")
-                    .padding(.top, isCompactFixedLayout ? 8 : 20)
-                checkCard(isCompact: isCompactFixedLayout)
-                    .padding(.top, isCompactFixedLayout ? 4 : 8)
-                contactCard(isCompact: isCompactFixedLayout)
-                    .padding(.top, isCompactFixedLayout ? 8 : 16)
-                sectionLabel("추가 기록")
-                    .padding(.top, isCompactFixedLayout ? 8 : 16)
-                VStack(spacing: isCompactFixedLayout ? 6 : 8) {
-                    HomeActionRow(
-                        icon: "HomeCamera",
-                        title: "현장 사진",
-                        subtitle: "사진 촬영 또는 앨범에서 선택",
-                        rowHeight: isCompactFixedLayout ? 58 : 69
-                    ) {
-                        showsRecordTypes = true
+        GeometryReader { geometry in
+            let isCompact = geometry.size.width < 360
+
+            ScrollView {
+                VStack(spacing: 0) {
+                    header
+                    HGHomeWeatherSummary(
+                        weather: displayedWeather,
+                        isCompact: isCompact,
+                        refreshWarningText: weatherRefreshWarningText
+                    )
+                        .padding(.top, 15)
+                    sectionLabel("데이터 기록")
+                        .padding(.top, 20)
+                    checkCard(isCompact: isCompact)
+                        .padding(.top, 8)
+                    contactCard(isCompact: isCompact)
+                        .padding(.top, 16)
+                    sectionLabel("추가 기록")
+                        .padding(.top, 16)
+                    VStack(spacing: 8) {
+                        HomeActionRow(
+                            icon: "HomeCamera",
+                            title: "현장 사진",
+                            subtitle: "사진 촬영 또는 앨범에서 선택",
+                            rowHeight: 69
+                        ) {
+                            flowPath.append(HomeFlowRoute.fieldPhoto(HGRecordDraft(
+                                type: .thermometer,
+                                memo: "",
+                                temperature: recordWeather.temperature,
+                                humidity: recordWeather.humidity,
+                                teamName: dashboard.teamName,
+                                workplace: dashboard.workplace,
+                                siteName: dashboard.siteName
+                            )))
+                        }
+                        .background(HGColor.surface, in: RoundedRectangle(cornerRadius: 12))
+                        HomeActionRow(
+                            icon: "HomeHistory",
+                            title: "기록 내역",
+                            subtitle: "지금까지의 기록을 확인하세요",
+                            rowHeight: 69
+                        ) {
+                            flowPath.append(HomeFlowRoute.recordHistory)
+                        }
+                        .background(HGColor.surface, in: RoundedRectangle(cornerRadius: 12))
                     }
-                    .background(HGColor.surface, in: RoundedRectangle(cornerRadius: 12))
-                    HomeActionRow(
-                        icon: "HomeHistory",
-                        title: "기록 내역",
-                        subtitle: "지금까지의 기록을 확인하세요",
-                        rowHeight: isCompactFixedLayout ? 58 : 69
-                    ) {
-                        flowPath.append(HomeFlowRoute.recordHistory)
-                    }
-                    .background(HGColor.surface, in: RoundedRectangle(cornerRadius: 12))
+                    .padding(.top, 8)
                 }
-                .padding(.top, isCompactFixedLayout ? 6 : 8)
-                Spacer(minLength: 0)
+                .padding(.horizontal, HGLayout.homeScreenHorizontalPadding)
+                .padding(.top, HGLayout.screenTopPadding)
             }
-            .padding(.horizontal, HGLayout.homeScreenHorizontalPadding)
-            .padding(.top, isCompactFixedLayout ? 8 : HGLayout.screenTopPadding)
-        }
-        .background(HGColor.appBackground)
-        .toolbar(.hidden, for: .navigationBar)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            HGPrimaryButton(title: "기록하기") {
-                showsRecordTypes = true
-            }
-            .padding(.horizontal, HGLayout.homeScreenHorizontalPadding)
-            .padding(.vertical, 10)
+            .scrollIndicators(.hidden)
+            .refreshable { await loadDashboard(forceLocationWeatherRefresh: true) }
             .background(HGColor.appBackground)
+            .toolbar(.hidden, for: .navigationBar)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                HGPrimaryButton(title: "기록하기") {
+                    showsRecordTypes = true
+                }
+                .padding(.horizontal, HGLayout.homeScreenHorizontalPadding)
+                .padding(.vertical, 10)
+                .background(HGColor.appBackground)
+            }
         }
         .sheet(item: $resultSheet) { result in
             switch result {
@@ -158,10 +191,32 @@ struct HomeView: View {
         .navigationDestination(for: HomeFlowRoute.self, destination: destinationView)
         .task {
             guard loadsRemoteData else { return }
-            await loadDashboard()
-            await loadProfile()
-            await restoreCurrentEmergencyCall()
             loadStoredDraft()
+            async let dashboardLoad: Void = loadDashboard()
+            async let emergencyLoad: Void = restoreCurrentEmergencyCall()
+            if teamProfile == nil {
+                async let profileLoad: Void = loadProfile()
+                _ = await (dashboardLoad, profileLoad, emergencyLoad)
+            } else {
+                _ = await (dashboardLoad, emergencyLoad)
+            }
+        }
+        .task {
+            guard loadsRemoteData else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled else { break }
+                now = Date()
+                await refreshChecklistRounds()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, loadsRemoteData else { return }
+            Task {
+                now = Date()
+                await refreshChecklistRounds()
+                await refreshCurrentLocationWeatherIfNeeded()
+            }
         }
         .alert("홈 데이터를 불러오지 못했습니다.", isPresented: dashboardErrorAlert) {
             Button("다시 시도") {
@@ -171,7 +226,11 @@ struct HomeView: View {
         } message: {
             Text(dashboardError?.alertMessage ?? "")
         }
-        .alert("긴급 호출에 실패했습니다.", isPresented: emergencyErrorAlert) {
+        .alert(emergencyError?.title ?? "긴급 호출 상태 확인 오류", isPresented: emergencyErrorAlert) {
+            Button("다시 시도") {
+                emergencyError = nil
+                Task { await restoreCurrentEmergencyCall() }
+            }
             Button("확인", role: .cancel) {}
         } message: {
             Text(emergencyError?.alertMessage ?? "")
@@ -198,6 +257,21 @@ struct HomeView: View {
         } message: {
             Text(storedDraftError ?? "")
         }
+    }
+
+    private var displayedWeather: HomeWeather {
+        staleLocationWeatherFallback?.weather ?? dashboard.weather
+    }
+
+    private var recordWeather: HomeWeather {
+        dashboard.weather.isFreshForRecord(asOf: .now) ? dashboard.weather : .unavailable
+    }
+
+    private var weatherRefreshWarningText: String? {
+        guard currentLocationWeatherRefreshFailed else { return nil }
+        return HGHomeWeatherRefreshWarning.text(
+            staleAgeDescription: staleLocationWeatherFallback?.ageDescription
+        )
     }
 
     @ViewBuilder
@@ -240,7 +314,7 @@ struct HomeView: View {
 
     private var header: some View {
         HGScreenHeader(
-            title: "폭염가드",
+            title: "현장가드",
             onMenuTap: showMenuDrawer,
             notificationCount: unreadNotificationCount,
             onNotificationsTap: showNotifications
@@ -251,112 +325,41 @@ struct HomeView: View {
         flowPath.append(HomeFlowRoute.notifications)
     }
 
-    private func weatherSummary(isCompact: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(dashboard.weather.heatLevelTitle)
-                        .font(HGFont.bold(10, relativeTo: .caption2))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .foregroundStyle(HGColor.homeHeatLevelText)
-                        .padding(.horizontal, 10)
-                        .frame(width: 80, height: 24)
-                        .background(HGColor.homeHeatLevelBackground, in: Capsule())
-                        .padding(.leading, 23)
-
-                    Text("현재 온도")
-                        .font(HGFont.medium(12, relativeTo: .caption))
-                        .padding(.leading, 20)
-                        .padding(.top, 16)
-
-                    HStack(alignment: .center, spacing: 8) {
-                        Text(dashboard.weather.temperatureText)
-                            .font(HGFont.bold(40, relativeTo: .largeTitle))
-                            .fixedSize(horizontal: true, vertical: false)
-                        if let deltaText = dashboard.weather.temperatureDeltaBadgeText {
-                            Text(deltaText)
-                                .font(HGFont.bold(9, relativeTo: .caption2))
-                                .foregroundStyle(HGColor.error)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                                .frame(width: 54, height: 20)
-                                .background(HGColor.homeBaselineBackground, in: Capsule())
-                                .accessibilityLabel(dashboard.weather.temperatureDeltaText ?? deltaText)
-                        }
-                    }
-                    .padding(.leading, 21)
-
-                    Text("습도 \(dashboard.weather.humidityText) · 체감온도 \(dashboard.weather.apparentTemperatureText)")
-                        .font(HGFont.regular(12, relativeTo: .caption))
-                        .padding(.leading, 20)
-                        .padding(.top, 8)
-                }
-                Spacer(minLength: 0)
-                Group {
-                    if let assetName = dashboard.weather.skyIllustrationAssetName {
-                        Image(assetName)
-                            .resizable()
-                            .scaledToFit()
-                    } else {
-                        Image(systemName: dashboard.weather.skySymbol)
-                            .resizable()
-                            .scaledToFit()
-                            .symbolRenderingMode(.multicolor)
-                            .foregroundStyle(HGColor.primary)
-                    }
-                }
-                .frame(width: isCompact ? 120 : 159, height: 121)
-                .offset(y: -2)
-            }
-
-            if let observationTime = dashboard.weather.observationTimeText {
-                Text(observationTime)
-                    .font(HGFont.regular(10, relativeTo: .caption2))
-                    .foregroundStyle(HGColor.secondaryText)
-                    .padding(.leading, 20)
-                    .padding(.top, isCompact ? 2 : 4)
-            }
-
-            HStack(spacing: 0) {
-                HomeMetric(icon: "HomeHumidity", title: "습도", value: dashboard.weather.humidityText)
-                Divider().frame(height: 24)
-                HomeMetric(icon: "HomeFeelsLike", title: "체감온도", value: dashboard.weather.apparentTemperatureText)
-                Divider().frame(height: 24)
-                HomeMetric(icon: "HomeWeather", title: "날씨", value: dashboard.weather.weatherStatusText)
-            }
-            .padding(.horizontal, 18)
-            .frame(height: 78)
-            .background(HGColor.surface, in: RoundedRectangle(cornerRadius: 16))
-            .shadow(color: .black.opacity(0.06), radius: 8, y: 4)
-            .padding(.horizontal, 26)
-            .padding(.top, isCompact ? 10 : 17)
-        }
-        .padding(.horizontal, -12)
-        .foregroundStyle(HGColor.primaryText)
-    }
-
     private func checkCard(isCompact: Bool) -> some View {
-        Button {
-            flowPath.append(HomeFlowRoute.checklistOverview)
-        } label: {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("오늘 체크 시간")
-                    .font(HGFont.bold(14, relativeTo: .subheadline))
-                Text(checklist.statusText)
-                    .font(HGFont.regular(11, relativeTo: .caption2))
-                    .foregroundStyle(HGColor.secondaryText)
-                    .padding(.top, isCompact ? 4 : 7)
-                HomeTimeline(times: checklist.times)
-                    .padding(.top, isCompact ? 12 : 19)
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                flowPath.append(HomeFlowRoute.checklistOverview)
+            } label: {
+                HStack {
+                    Text("오늘 체크 시간")
+                        .font(HGFont.bold(14, relativeTo: .subheadline))
+                    Spacer()
+                    HStack(spacing: 4) {
+                        Text("체크리스트")
+                            .font(HGFont.medium(13, relativeTo: .subheadline))
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(HGColor.primary)
+                }
             }
-            .foregroundStyle(HGColor.primaryText)
-            .padding(.horizontal, 20)
-            .padding(.vertical, isCompact ? 16 : 20)
-            .frame(maxWidth: .infinity, minHeight: isCompact ? 120 : 136, alignment: .leading)
-            .background(HGColor.surface, in: RoundedRectangle(cornerRadius: 16))
+            .buttonStyle(.plain)
+            .accessibilityLabel("체크리스트 열기")
+
+            HomeTimeline(
+                rounds: checklistRounds,
+                fallbackTimes: checklist.times,
+                now: now
+            ) { roundID, date in
+                flowPath.append(HomeFlowRoute.checklistRound(id: roundID, date: date))
+            }
+            .padding(.top, isCompact ? 12 : 17)
         }
-        .buttonStyle(.plain)
+        .foregroundStyle(HGColor.primaryText)
+        .padding(.horizontal, 20)
+        .padding(.vertical, isCompact ? 16 : 20)
+        .frame(maxWidth: .infinity, minHeight: isCompact ? 120 : 136, alignment: .leading)
+        .background(HGColor.surface, in: RoundedRectangle(cornerRadius: 16))
         .accessibilityHint("체크리스트 항목을 확인하고 체크합니다")
     }
 
@@ -365,7 +368,7 @@ struct HomeView: View {
             HomeActionRow(
                 icon: "HomeManagerPhone",
                 title: "관리자 전화",
-                subtitle: "현장 관리자에게 연락",
+                subtitle: "현장 관리자 연락처 확인",
                 isEnabled: dashboard.managerPhone?.telephoneURL != nil,
                 rowHeight: isCompact ? 54 : 65
             ) {
@@ -375,7 +378,7 @@ struct HomeView: View {
             HomeActionRow(
                 icon: "HomeEmergencyPhone",
                 title: "긴급 호출",
-                subtitle: "긴급 호출 등록 및 본사 연락",
+                subtitle: "본사 긴급호출",
                 rowHeight: isCompact ? 54 : 65
             ) {
                 showEmergencyCall()
@@ -386,7 +389,7 @@ struct HomeView: View {
 
     private func sectionLabel(_ title: String) -> some View {
         Text(title)
-            .font(HGFont.regular(11, relativeTo: .caption2))
+            .font(HGFont.regular(12, relativeTo: .caption))
             .foregroundStyle(HGColor.primaryText)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -477,7 +480,19 @@ struct HomeView: View {
             activeEmergencyCallID = currentCall.id
             activeEmergencyCallStatus = currentCall.status
         } catch {
-            emergencyError = HGErrorPresentation(error: error)
+            guard !Task.isCancelled, !error.hgIsNetworkCancellation else { return }
+            if error.requiresTeamSelection {
+                requestTeamSelectionIfNeeded()
+                return
+            }
+            let presentation = HGErrorPresentation(error: error)
+            emergencyError = HGErrorPresentation(
+                title: "긴급 호출 상태를 확인하지 못했습니다",
+                message: presentation.isNetworkFailure
+                    ? "네트워크 연결을 확인한 뒤 다시 시도해주세요. 진행 중인 호출은 관리자에게 확인해주세요."
+                    : "\(presentation.message) 진행 중인 호출은 관리자에게 확인해주세요.",
+                diagnosticCode: presentation.diagnosticCode
+            )
         }
     }
 
@@ -527,32 +542,21 @@ struct HomeView: View {
         switch route {
         case .checklistOverview:
             ChecklistOverviewView(
-                times: checklist.times,
-                checkedCount: checklist.checkedCount,
-                totalCount: checklist.totalCount,
                 siteName: dashboard.siteName,
                 teamName: dashboard.teamName
-            ) {
-                flowPath.append(HomeFlowRoute.checklist)
+            ) { roundID, date in
+                flowPath.append(HomeFlowRoute.checklistRound(id: roundID, date: date))
             }
-        case .checklist:
-            ChecklistView(
-                times: checklist.times,
-                siteName: dashboard.siteName,
-                teamName: dashboard.teamName
-            ) { checkedCount, totalCount in
-                checklist = HGChecklistSummary(
-                    times: checklist.times,
-                    checkedCount: checkedCount,
-                    totalCount: totalCount
-                )
-            }
+        case let .checklistRound(roundID, date):
+            ChecklistRoundDetailView(roundID: roundID, date: date)
         case .thermometer:
-            ThermometerRecordView(weather: dashboard.weather,
+            ThermometerRecordView(weather: recordWeather,
                 teamName: dashboard.teamName,
                 workplace: dashboard.workplace,
                 siteName: dashboard.siteName,
                 onContinue: { flowPath.append(HomeFlowRoute.fieldPhoto($0)) },
+                onSave: showSaveSuccess,
+                onFailure: showSaveFailure,
                 onNotificationsTap: showNotifications,
                 notificationCount: unreadNotificationCount
             )
@@ -565,7 +569,7 @@ struct HomeView: View {
                 initialPhotos: resumedImages(for: .work),
                 initialTemperature: resumedDraft(for: .work)?.temperature,
                 initialHumidity: resumedDraft(for: .work)?.humidity,
-                weather: dashboard.weather,
+                weather: recordWeather,
                 teamName: dashboard.teamName,
                 workplace: dashboard.workplace,
                 siteName: dashboard.siteName,
@@ -581,7 +585,7 @@ struct HomeView: View {
                 initialPhotos: resumedImages(for: .rest),
                 initialTemperature: resumedDraft(for: .rest)?.temperature,
                 initialHumidity: resumedDraft(for: .rest)?.humidity,
-                weather: dashboard.weather,
+                weather: recordWeather,
                 initialRestStartedAt: resumedDraft(for: .rest)?.restStartedAt,
                 initialRestEndedAt: resumedDraft(for: .rest)?.restEndedAt,
                 teamName: dashboard.teamName,
@@ -661,6 +665,7 @@ struct HomeView: View {
         isLoggingOut = true
         Task {
             defer { isLoggingOut = false }
+            HGCurrentLocationWeatherCache.shared.clear()
             let authentication = HGAuthenticationService()
             do {
                 try await authentication.logout()
@@ -817,37 +822,173 @@ struct HomeView: View {
         Binding(get: { storedDraftError != nil }, set: { if !$0 { storedDraftError = nil } })
     }
 
-    private func loadDashboard() async {
-        do {
-            let loadedDashboard = try await HGDashboardService().fetchHomeDashboard()
-            dashboard = loadedDashboard
-            unreadNotificationCount = loadedDashboard.unreadNotificationCount
-            checklist = loadedDashboard.checklist
-            dashboardError = nil
+    @MainActor
+    private func loadProfile() async {
+        teamProfile = try? await HGAuthenticationService().currentProfile()
+    }
+}
 
-            do {
-                let items = try await HGChecklistService().fetchItems()
-                checklist = HGChecklistSummary(
-                    times: loadedDashboard.checklist.times,
-                    checkedCount: items.filter(\.checked).count,
-                    totalCount: items.count
-                )
-            } catch {
-                checklist = loadedDashboard.checklist
-            }
-        } catch {
-            let presentation = HGErrorPresentation(error: error)
-            if presentation.isSiteSelectionRequired {
-                onTeamSelectionRequested()
+extension HomeView {
+    @MainActor
+    fileprivate func refreshCurrentLocationWeatherIfNeeded() async {
+        await refreshCurrentLocationWeather(forceRefresh: false)
+    }
+
+    @MainActor
+    private func refreshCurrentLocationWeather(forceRefresh: Bool) async {
+        guard !isRefreshingCurrentLocationWeather else { return }
+        let locationProvider = HGCurrentLocationProvider.shared
+        let now = Date()
+        if !forceRefresh,
+           let lastCurrentLocationWeatherAttemptAt,
+           now.timeIntervalSince(lastCurrentLocationWeatherAttemptAt) < 60 {
+            return
+        }
+
+        isRefreshingCurrentLocationWeather = true
+        lastCurrentLocationWeatherAttemptAt = now
+        defer { isRefreshingCurrentLocationWeather = false }
+
+        do {
+            let coordinate = try await locationProvider.currentCoordinate()
+            let cachedEntry = HGCurrentLocationWeatherCache.shared.entry(near: coordinate)
+            if let cachedEntry, cachedEntry.isFresh(asOf: now) {
+                dashboard = dashboard.replacingWeather(cachedEntry.weather)
+                staleLocationWeatherFallback = forceRefresh ? cachedEntry : nil
+                currentLocationWeatherRefreshFailed = false
+                guard forceRefresh else { return }
             } else {
-                dashboardError = presentation
+                staleLocationWeatherFallback = cachedEntry
+            }
+
+            guard forceRefresh || cachedEntry?.isFresh(asOf: now) != true else { return }
+            let weather = try await HGDashboardService().fetchCurrentLocationWeather(
+                latitude: coordinate.latitude,
+                longitude: coordinate.longitude
+            )
+            guard weather.availability != "UNAVAILABLE" else {
+                currentLocationWeatherRefreshFailed = true
+                return
+            }
+            dashboard = dashboard.replacingWeather(weather)
+            HGCurrentLocationWeatherCache.shared.store(weather, at: coordinate)
+            staleLocationWeatherFallback = nil
+            currentLocationWeatherRefreshFailed = false
+        } catch {
+            if error is CancellationError { return }
+            Self.weatherLogger.error(
+                "Current location weather refresh failed errorType=\(String(describing: type(of: error)), privacy: .public)"
+            )
+            currentLocationWeatherRefreshFailed = true
+        }
+    }
+
+    fileprivate func loadDashboard(forceLocationWeatherRefresh: Bool = false) async {
+        for attempt in 0 ... 1 {
+            do {
+                let loadedDashboard = try await HGDashboardService().fetchHomeDashboard()
+                hasRequestedTeamSelection = false
+                dashboard = loadedDashboard
+                unreadNotificationCount = loadedDashboard.unreadNotificationCount
+                checklist = loadedDashboard.checklist
+                dashboardError = nil
+                await refreshCurrentLocationWeather(forceRefresh: forceLocationWeatherRefresh)
+
+                do {
+                    let rounds = try await HGChecklistService().fetchRounds()
+                    checklistRounds = rounds
+                    checklist = HGChecklistSummary(
+                        times: loadedDashboard.checklist.times,
+                        checkedCount: rounds.items.reduce(0) { $0 + $1.checkedItems },
+                        totalCount: rounds.items.reduce(0) { $0 + $1.totalItems }
+                    )
+                } catch {
+                    checklistRounds = nil
+                    checklist = loadedDashboard.checklist
+                }
+                return
+            } catch {
+                guard !error.hgIsNetworkCancellation else { return }
+                if error.requiresTeamSelection {
+                    requestTeamSelectionIfNeeded()
+                    return
+                }
+                guard attempt == 0, HGDashboardRetryPolicy.shouldRetry(error) else {
+                    dashboardError = HGErrorPresentation(error: error)
+                    return
+                }
+
+                do {
+                    try await Task.sleep(nanoseconds: 350_000_000)
+                } catch {
+                    return
+                }
             }
         }
     }
 
     @MainActor
-    private func loadProfile() async {
-        teamProfile = try? await HGAuthenticationService().currentProfile()
+    private func refreshChecklistRounds() async {
+        do {
+            let refreshedRounds = try await HGChecklistService().fetchRounds(date: checklistRounds?.date)
+            checklistRounds = refreshedRounds
+            checklist = HGChecklistSummary(
+                times: checklist.times,
+                checkedCount: refreshedRounds.items.reduce(0) { $0 + $1.checkedItems },
+                totalCount: refreshedRounds.items.reduce(0) { $0 + $1.totalItems }
+            )
+        } catch is CancellationError {
+            return
+        } catch {
+            // Keep the last successful timeline until the next refresh succeeds.
+        }
+    }
+
+    private func requestTeamSelectionIfNeeded() {
+        guard !hasRequestedTeamSelection else { return }
+        hasRequestedTeamSelection = true
+        dashboardError = nil
+        emergencyError = nil
+        onTeamSelectionRequested()
+    }
+}
+
+enum HGHomeWeatherRefreshWarning {
+    static func text(staleAgeDescription: String?) -> String {
+        guard let staleAgeDescription else {
+            return "한파 정보를 가져오지 못했습니다"
+        }
+        return "한파 정보를 가져오지 못했습니다 · \(staleAgeDescription)"
+    }
+}
+
+private extension Error {
+    var requiresTeamSelection: Bool {
+        guard let apiError = self as? HGAPIError else { return false }
+        if case .siteSelectionRequired = apiError { return true }
+        guard case let .server(_, statusCode, serverCode) = apiError else { return false }
+        return statusCode == 403 && serverCode == HGAPIError.teamMembershipRequiredCode
+    }
+}
+
+private enum HGDashboardRetryPolicy {
+    static func shouldRetry(_ error: Error) -> Bool {
+        if let urlError = error as? URLError {
+            return [
+                .timedOut,
+                .cannotFindHost,
+                .cannotConnectToHost,
+                .networkConnectionLost,
+                .dnsLookupFailed,
+                .notConnectedToInternet
+            ].contains(urlError.code)
+        }
+
+        guard let apiError = error as? HGAPIError,
+              case let .server(_, statusCode, _) = apiError else {
+            return false
+        }
+        return statusCode == 408 || statusCode == 429 || (500 ... 599).contains(statusCode)
     }
 }
 
@@ -860,7 +1001,7 @@ private enum EmergencySheet: Identifiable, Equatable {
 
 private enum HomeFlowRoute: Hashable {
     case checklistOverview
-    case checklist
+    case checklistRound(id: String, date: String)
     case thermometer
     case workPhoto
     case restPhoto
@@ -883,38 +1024,6 @@ private enum HomeFlowRoute: Hashable {
         }
     }
 
-}
-
-private struct HomeMetric: View {
-    let icon: String
-    let title: String
-    let value: String
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(icon)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 20, height: 20)
-                .frame(width: 36, height: 36)
-                .background(
-                    HGColor.homeMetricIconBackground,
-                    in: Circle()
-                )
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(HGFont.regular(10, relativeTo: .caption2))
-                    .foregroundStyle(HGColor.secondaryText)
-
-                Text(value)
-                    .font(HGFont.bold(14, relativeTo: .caption))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
 }
 
 private struct HomeActionRow: View {
@@ -961,58 +1070,6 @@ private struct HomeActionRow: View {
         .disabled(!isEnabled)
         .opacity(isEnabled ? 1 : 0.5)
         .foregroundStyle(HGColor.primaryText)
-    }
-}
-
-private struct HomeTimeline: View {
-    let times: [String]
-
-    var body: some View {
-        VStack(spacing: 7) {
-            GeometryReader { _ in
-                ZStack {
-                    Capsule()
-                        .fill(HGColor.homeTimelineLine)
-                        .frame(height: 2)
-
-                    HStack {
-                        ForEach(times.indices, id: \.self) { index in
-                            timelinePoint()
-
-                            if index != times.indices.last {
-                                Spacer()
-                            }
-                        }
-                    }
-                }
-            }
-            .frame(height: 12)
-
-            HStack {
-                ForEach(times, id: \.self) { time in
-                    Text(time)
-                        .font(HGFont.regular(9, relativeTo: .caption2))
-                        .foregroundStyle(HGColor.secondaryText)
-
-                    if time != times.last {
-                        Spacer()
-                    }
-                }
-            }
-        }
-    }
-
-    private func timelinePoint() -> some View {
-        return Circle()
-            .fill(HGColor.surface)
-            .overlay {
-                Circle()
-                    .stroke(
-                        HGColor.homeTimelineBorder,
-                        lineWidth: 1
-                    )
-            }
-            .frame(width: 8, height: 8)
     }
 }
 

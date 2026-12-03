@@ -12,6 +12,7 @@ final class RecordUploadVerificationTests: XCTestCase {
         let upload = try XCTUnwrap(requests.first { $0.httpMethod == "PUT" })
         XCTAssertEqual(upload.value(forHTTPHeaderField: "Content-Type"), "image/jpeg")
         XCTAssertNil(upload.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertEqual(upload.url?.query, "X-Amz-Credential=fixture%2Fscope&X-Amz-Signature=fixture-signature")
         let preparation = try XCTUnwrap(requests.first { $0.url?.path == HGAPIPath.teamUploads })
         let body = try XCTUnwrap(preparation.httpBody)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
@@ -46,10 +47,50 @@ final class RecordUploadVerificationTests: XCTestCase {
         }
     }
 
+    func testMismatchedRequiredContentLengthFailsBeforeUpload() async throws {
+        do {
+            _ = try await saveFixture(.contentLengthMismatch)
+            XCTFail("실제 JPEG 바이트 수와 다른 서명 길이는 거부해야 합니다")
+        } catch let error as HGRecordUploadError {
+            XCTAssertEqual(error.diagnosticCode, "UPLOAD_PREPARATION")
+        }
+    }
+
+    func testPresignedUploadRedirectIsNotFollowed() {
+        let delegate = HGExternalUploadRedirectDelegate()
+        let response = HTTPURLResponse(
+            url: URL(string: "https://upload.example.invalid/fixture")!,
+            statusCode: 307,
+            httpVersion: nil,
+            headerFields: nil
+        )!
+        var redirectedRequest: URLRequest?
+        let task = URLSession.shared.dataTask(with: URLRequest(url: response.url!))
+
+        delegate.urlSession(
+            .shared,
+            task: task,
+            willPerformHTTPRedirection: response,
+            newRequest: URLRequest(url: URL(string: "https://other.example.invalid/fixture")!),
+            completionHandler: { redirectedRequest = $0 }
+        )
+
+        XCTAssertNil(redirectedRequest)
+    }
+
     func testExpiredReservationIsRenewedAndOnlyNewObjectKeyIsSaved() async throws {
         let (_, requests) = try await saveFixture(.expiredOnce)
         XCTAssertEqual(requests.filter { $0.url?.path == HGAPIPath.teamUploads }.count, 2)
         XCTAssertEqual(requests.filter { $0.httpMethod == "PUT" }.count, 1)
+        let save = try XCTUnwrap(requests.first { $0.url?.path == HGAPIPath.teamRecords })
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(save.httpBody)) as? [String: Any])
+        XCTAssertEqual(json["photoKeys"] as? [String], ["fixture-2.jpg"])
+    }
+
+    func testExpiredS3XMLRenewsReservationAndOnlyNewObjectKeyIsSaved() async throws {
+        let (_, requests) = try await saveFixture(.s3ExpiredXML)
+        XCTAssertEqual(requests.filter { $0.url?.path == HGAPIPath.teamUploads }.count, 2)
+        XCTAssertEqual(requests.filter { $0.httpMethod == "PUT" }.count, 2)
         let save = try XCTUnwrap(requests.first { $0.url?.path == HGAPIPath.teamRecords })
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(save.httpBody)) as? [String: Any])
         XCTAssertEqual(json["photoKeys"] as? [String], ["fixture-2.jpg"])
@@ -70,6 +111,9 @@ final class RecordUploadVerificationTests: XCTestCase {
             XCTFail("Unexpired 403 must fail")
         } catch let error as HGRecordUploadError {
             XCTAssertEqual(error.diagnosticCode, "S3_UPLOAD_HTTP_403")
+            XCTAssertTrue(error.localizedDescription.contains("Code: AccessDenied"))
+            XCTAssertTrue(error.localizedDescription.contains("Message: Access denied"))
+            XCTAssertTrue(error.localizedDescription.contains("RequestId: fixture-request-id"))
         }
     }
 
@@ -77,6 +121,17 @@ final class RecordUploadVerificationTests: XCTestCase {
         XCTAssertNoThrow(try HGRecordUploadService.validatePhotoSize(5_242_880))
         XCTAssertThrowsError(try HGRecordUploadService.validatePhotoSize(5_242_881))
         XCTAssertThrowsError(try HGRecordUploadService.validatePhotoSize(0))
+    }
+
+    func testS3ExpirationXMLDetectionDoesNotRetryOrdinaryAccessDenied() {
+        XCTAssertTrue(HGS3UploadErrorResponse.isExpired(Data("<Error><Code>RequestExpired</Code></Error>".utf8)))
+        XCTAssertTrue(HGS3UploadErrorResponse.isExpired(Data("<Error><Code>ExpiredToken</Code></Error>".utf8)))
+        XCTAssertTrue(HGS3UploadErrorResponse.isExpired(Data(
+            "<Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>".utf8
+        )))
+        XCTAssertFalse(HGS3UploadErrorResponse.isExpired(Data(
+            "<Error><Code>AccessDenied</Code><Message>Access denied</Message></Error>".utf8
+        )))
     }
 
     func testProfileRenewalFinalizesOnlyNewUploadID() async throws {
@@ -90,7 +145,16 @@ final class RecordUploadVerificationTests: XCTestCase {
         XCTAssertNotNil(put.value(forHTTPHeaderField: "Content-Length"))
     }
 
-    private func uploadProfileFixture(expired: Bool) async throws -> [URLRequest] {
+    func testProfileExpiredS3XMLRenewsAndFinalizesOnlyNewUploadID() async throws {
+        let requests = try await uploadProfileFixture(expired: false, s3ExpiredXML: true)
+        XCTAssertEqual(requests.filter { $0.httpMethod == "POST" }.count, 2)
+        XCTAssertEqual(requests.filter { $0.url?.host == "upload.example.invalid" }.count, 2)
+        let finalize = try XCTUnwrap(requests.first { $0.url?.path == HGAPIPath.teamProfilePhoto })
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(finalize.httpBody)) as? [String: String])
+        XCTAssertEqual(json, ["uploadId": "avatar-2"])
+    }
+
+    private func uploadProfileFixture(expired: Bool, s3ExpiredXML: Bool = false) async throws -> [URLRequest] {
         let store = HGAuthTokenStore(account: "profile-upload-fixture-\(UUID().uuidString)")
         try store.save("fixture-token")
         defer { try? store.clear() }
@@ -111,6 +175,15 @@ final class RecordUploadVerificationTests: XCTestCase {
                     "expiresAt": ISO8601DateFormatter().string(from: Date().addingTimeInterval(expired && attempt == 1 ? -60 : 300)),
                     "requiredHeaders": ["Content-Type": "image/jpeg", "Content-Length": String(size)]
                 ]])
+            } else if url.host == "upload.example.invalid" {
+                let attempt = log.requests.filter { $0.url?.host == "upload.example.invalid" }.count
+                XCTAssertLessThanOrEqual(attempt, 2)
+                let isExpired = s3ExpiredXML && attempt == 1
+                let status = isExpired ? 403 : 200
+                let body = isExpired
+                    ? "<Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>"
+                    : ""
+                return (try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)), Data(body.utf8))
             } else if url.path == HGAPIPath.teamProfilePhoto {
                 data = try JSONSerialization.data(withJSONObject: ["success": true, "data": ["photoUrl": NSNull(), "expiresAt": NSNull()]])
             } else {
@@ -134,7 +207,8 @@ final class RecordUploadVerificationTests: XCTestCase {
     }
 
     private enum Scenario {
-        case complete, detailUnavailable, noConnectedPhotos, headersMissing, expiredOnce, alwaysExpired, forbidden
+        case complete, detailUnavailable, noConnectedPhotos, headersMissing, contentLengthMismatch
+        case expiredOnce, alwaysExpired, forbidden, s3ExpiredXML
     }
 
     private func saveFixture(_ scenario: Scenario) async throws -> (HGRecordSaveResult, [URLRequest]) {
@@ -149,11 +223,17 @@ final class RecordUploadVerificationTests: XCTestCase {
             var status = 200
             let data: Data
             if request.httpMethod == "PUT" {
-                if scenario == .forbidden {
+                let attempt = log.requests.filter { $0.httpMethod == "PUT" }.count
+                let isExpiredXML = scenario == .s3ExpiredXML && attempt == 1
+                let isForbidden = scenario == .forbidden
+                if isForbidden {
                     XCTAssertEqual(log.requests.filter { $0.url?.path == HGAPIPath.teamUploads }.count, 1)
                 }
-                status = scenario == .forbidden ? 403 : 200
-                data = Data("<Error><Code>AccessDenied</Code></Error>".utf8)
+                status = isForbidden || isExpiredXML ? 403 : 200
+                let message = isExpiredXML ? "Request has expired" : "Access denied"
+                let xml = "<Error><Code>AccessDenied</Code><Message>\(message)</Message>"
+                    + "<RequestId>fixture-request-id</RequestId></Error>"
+                data = Data(xml.utf8)
             } else if url.path == HGAPIPath.teamUploads {
                 let attempt = log.requests.filter { $0.url?.path == HGAPIPath.teamUploads }.count
                 let expired = scenario == .alwaysExpired || (scenario == .expiredOnce && attempt == 1)
@@ -162,10 +242,13 @@ final class RecordUploadVerificationTests: XCTestCase {
                     "objectKey": "fixture-\(attempt).jpg",
                     "uploadId": "up-\(attempt)",
                     "expiresAt": ISO8601DateFormatter().string(from: Date().addingTimeInterval(expired ? -60 : 300)),
-                    "uploadUrl": "https://upload.example.invalid/fixture"
+                    "uploadUrl": "https://upload.example.invalid/fixture?X-Amz-Credential=fixture%2Fscope&X-Amz-Signature=fixture-signature"
                 ]
                 if scenario != .headersMissing {
-                    upload["requiredHeaders"] = ["Content-Type": "image/jpeg", "x-amz-meta-fixture": "signed-value"]
+                    let contentLength = scenario == .contentLengthMismatch ? "1" : nil
+                    var headers = ["Content-Type": "image/jpeg", "x-amz-meta-fixture": "signed-value"]
+                    if let contentLength { headers["Content-Length"] = contentLength }
+                    upload["requiredHeaders"] = headers
                 }
                 data = try JSONSerialization.data(withJSONObject: ["success": true, "data": ["uploads": [upload]]])
             } else if request.httpMethod == "POST", url.path == HGAPIPath.teamRecords {

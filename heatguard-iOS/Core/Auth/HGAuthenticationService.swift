@@ -25,6 +25,7 @@ struct HGAuthenticationService {
             method: "POST",
             path: HGAPIPath.teamLogin
         )
+        HGProfilePhotoCache.shared.clear()
         try tokenStore.save(response.accessToken)
         // Passwords from the old test-account recovery path must not survive login.
         try credentialStore.clear()
@@ -74,9 +75,9 @@ struct HGAuthenticationService {
         )
     }
 
-    func acceptInvitation(token: String) async throws {
+    func acceptInvitation(token: String, managerPhone: String) async throws {
         let _: TeamInvitationAcceptance = try await client.send(
-            TeamInvitationAcceptRequest(token: token),
+            TeamInvitationAcceptRequest(token: token, managerPhone: managerPhone),
             method: "POST",
             path: HGAPIPath.teamInvitationAccept,
             requiresAuthentication: true
@@ -84,7 +85,17 @@ struct HGAuthenticationService {
     }
 
     func memberships() async throws -> HGTeamMemberships {
-        try await client.get(path: HGAPIPath.teamMemberships, requiresAuthentication: true)
+        let memberships: HGTeamMemberships = try await client.get(
+            path: HGAPIPath.teamMemberships,
+            requiresAuthentication: true
+        )
+        if let selectedTeamID = memberships.selectedTeamID,
+           memberships.items.contains(where: { $0.teamID == selectedTeamID }) {
+            sessionState.setSelectedTeamID(selectedTeamID)
+        } else {
+            sessionState.clearSelectedTeamID()
+        }
+        return memberships
     }
 
     func selectMembership(teamID: String) async throws {
@@ -93,6 +104,7 @@ struct HGAuthenticationService {
             path: HGAPIPath.teamMembershipSelect(id: teamID),
             requiresAuthentication: true
         )
+        sessionState.setSelectedTeamID(teamID)
     }
 
     func leaveMembership(teamID: String) async throws {
@@ -101,6 +113,9 @@ struct HGAuthenticationService {
             path: HGAPIPath.teamMembershipLeave(id: teamID),
             requiresAuthentication: true
         )
+        if sessionState.selectedTeamID == teamID {
+            sessionState.clearSelectedTeamID()
+        }
     }
 
     func restoreSession() async throws -> TeamSession? {
@@ -111,8 +126,8 @@ struct HGAuthenticationService {
             return nil
         }
 
-        _ = try await currentProfile()
-        return TeamSession()
+        let profile = try await currentProfile()
+        return TeamSession(profile: profile)
     }
 
     func currentProfile() async throws -> HGTeamProfile {
@@ -128,6 +143,24 @@ struct HGAuthenticationService {
         phone: String,
         version: Int?
     ) async throws -> HGTeamProfile {
+        do {
+            return try await patchProfile(name: name, email: email, phone: phone, version: version)
+        } catch HGAPIError.server(_, 409, "CONFLICT") {
+            // The profile may have changed after the edit screen loaded. Refresh
+            // its version and retry once so the user's explicit edits are retained.
+            let latestProfile = try await currentProfile()
+            guard let latestVersion = latestProfile.version, latestVersion != version else {
+                throw HGAPIError.server(
+                    message: "다른 변경이 먼저 저장되었습니다. 최신 정보를 불러온 뒤 다시 저장해주세요.",
+                    statusCode: 409,
+                    serverCode: "CONFLICT"
+                )
+            }
+            return try await patchProfile(name: name, email: email, phone: phone, version: latestVersion)
+        }
+    }
+
+    private func patchProfile(name: String, email: String?, phone: String, version: Int?) async throws -> HGTeamProfile {
         try await client.send(
             TeamProfileUpdateRequest(name: name, email: email, phone: phone, version: version),
             method: "PATCH",
@@ -147,6 +180,7 @@ struct HGAuthenticationService {
     }
 
     func endLocalSession(clearDraft: Bool = true) {
+        HGProfilePhotoCache.shared.clear()
         if clearDraft {
             try? HGRecordDraftStore(ownerID: sessionState.userID).clear()
         }
@@ -205,7 +239,10 @@ private struct TeamRegisterRequest: Encodable {
     let verificationToken: String
 }
 
-private struct TeamInvitationAcceptRequest: Encodable { let token: String }
+private struct TeamInvitationAcceptRequest: Encodable {
+    let token: String
+    let managerPhone: String
+}
 
 private struct TeamInvitationAcceptance: Decodable {
     let userID: String?
@@ -309,7 +346,13 @@ private struct PasswordChangeResponse: Decodable {
 
 private struct WithdrawalRequest: Encodable { let currentPassword: String; let reason: String? }
 
-struct TeamSession: Equatable {}
+struct TeamSession: Equatable {
+    let profile: HGTeamProfile?
+
+    init(profile: HGTeamProfile? = nil) {
+        self.profile = profile
+    }
+}
 
 struct HGLoginCredentials: Codable {
     let email: String
@@ -481,6 +524,7 @@ final class HGSessionStateStore {
 
     private let signedOutKey = "aa.heatguard-iOS.session-signed-out"
     private let userIDKey = "aa.heatguard-iOS.session-user-id"
+    private let selectedTeamIDKey = "aa.heatguard-iOS.session-selected-team-id"
     private let userDefaults: UserDefaults
 
     init(userDefaults: UserDefaults = .standard) {
@@ -493,6 +537,7 @@ final class HGSessionStateStore {
 
     func markSignedIn() {
         userDefaults.removeObject(forKey: userIDKey)
+        clearSelectedTeamID()
         userDefaults.removeObject(forKey: signedOutKey)
     }
 
@@ -502,8 +547,24 @@ final class HGSessionStateStore {
         userDefaults.set(userID, forKey: userIDKey)
     }
 
+    var selectedTeamID: String? {
+        guard let teamID = userDefaults.string(forKey: selectedTeamIDKey), !teamID.isEmpty else {
+            return nil
+        }
+        return teamID
+    }
+
+    func setSelectedTeamID(_ teamID: String) {
+        userDefaults.set(teamID, forKey: selectedTeamIDKey)
+    }
+
+    func clearSelectedTeamID() {
+        userDefaults.removeObject(forKey: selectedTeamIDKey)
+    }
+
     func markSignedOut() {
         userDefaults.removeObject(forKey: userIDKey)
+        clearSelectedTeamID()
         userDefaults.set(true, forKey: signedOutKey)
     }
 }

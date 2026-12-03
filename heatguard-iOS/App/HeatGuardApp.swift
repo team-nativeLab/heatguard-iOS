@@ -9,17 +9,28 @@ import SwiftUI
 
 @main
 struct HeatGuardApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var isRestoringSession = true
     @State private var sessionRestoreError: HGErrorPresentation?
     @State private var hasFinishedIntro = false
     @State private var isAuthenticated = false
     @State private var showsTeamFlow = false
+    @State private var teamFlowHasPreviousScreen = false
     @State private var startsAccountRegistration = false
     @State private var pendingInvitationToken: String?
+    @State private var restoredProfile: HGTeamProfile?
 
     var body: some Scene {
         WindowGroup {
-            rootView
+            ZStack {
+                rootView
+                    .accessibilityHidden(scenePhase != .active)
+
+                if scenePhase != .active {
+                    privacyCover
+                        .zIndex(1)
+                }
+            }
                 .preferredColorScheme(.light)
                 .task { await startApp() }
                 .onOpenURL(perform: handleIncomingURL)
@@ -38,36 +49,69 @@ struct HeatGuardApp: App {
         }
     }
 
+    private var privacyCover: some View {
+        HGColor.appBackground
+            .ignoresSafeArea()
+            .overlay {
+                Image("BrandIcon")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 64, height: 64)
+                    .accessibilityHidden(true)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("HeatGuard")
+    }
+
     @ViewBuilder
     private var rootView: some View {
+        NavigationStack {
+            rootContent
+                .navigationDestination(isPresented: $showsTeamFlow) {
+                    teamFlowDestination
+                }
+        }
+    }
+
+    @ViewBuilder
+    private var rootContent: some View {
         if !hasFinishedIntro {
             IntroView()
         } else if isRestoringSession {
             ProgressView()
-        } else if showsTeamFlow {
-            NavigationStack {
-                TeamMembershipFlowView(
-                    linkToken: pendingInvitationToken,
-                    startsWithRegistration: startsAccountRegistration,
-                    onClose: closeTeamFlow,
-                    onAuthenticated: { _ in isAuthenticated = true },
-                    onTeamSelected: finishTeamSelection
-                )
-            }
+        } else if showsTeamFlow && !teamFlowHasPreviousScreen {
+            HGColor.appBackground.ignoresSafeArea()
         } else if isAuthenticated {
             HomeView(
+                initialProfile: restoredProfile,
                 onSessionEnded: handleSessionEnded,
-                onTeamSelectionRequested: { showsTeamFlow = true }
+                onTeamSelectionRequested: {
+                    startsAccountRegistration = false
+                    teamFlowHasPreviousScreen = true
+                    showsTeamFlow = true
+                }
             )
         } else {
             LoginView(
                 onAuthenticated: { _ in Task { await routeAuthenticatedSession() } },
                 onSignUpTap: {
                     startsAccountRegistration = true
+                    teamFlowHasPreviousScreen = true
                     showsTeamFlow = true
                 }
             )
         }
+    }
+
+    private var teamFlowDestination: some View {
+        TeamMembershipFlowView(
+            linkToken: pendingInvitationToken,
+            startsWithRegistration: startsAccountRegistration,
+            onClose: closeTeamFlow,
+            onAuthenticated: { _ in isAuthenticated = true },
+            onTeamSelected: finishTeamSelection
+        )
+        .navigationBarBackButtonHidden(!teamFlowHasPreviousScreen)
     }
 
     @MainActor
@@ -90,7 +134,9 @@ struct HeatGuardApp: App {
         try? HGAuthTokenStore(account: "app-session-access-token").clear()
         UserDefaults.standard.removeObject(forKey: "selected-app-site-id")
         do {
-            isAuthenticated = (try await HGAuthenticationService().restoreSession()) != nil
+            let session = try await HGAuthenticationService().restoreSession()
+            restoredProfile = session?.profile
+            isAuthenticated = session != nil
             if isAuthenticated { await routeToSelectedTeamIfNeeded() }
         } catch {
             isAuthenticated = false
@@ -100,6 +146,7 @@ struct HeatGuardApp: App {
 
     @MainActor
     private func routeAuthenticatedSession() async {
+        restoredProfile = nil
         isAuthenticated = true
         await routeToSelectedTeamIfNeeded()
     }
@@ -110,17 +157,21 @@ struct HeatGuardApp: App {
             let memberships = try await HGAuthenticationService().memberships()
             if let selectedTeamID = memberships.selectedTeamID,
                memberships.items.contains(where: { $0.teamID == selectedTeamID }) {
+                teamFlowHasPreviousScreen = false
                 showsTeamFlow = false
                 return
             }
             if memberships.items.count == 1, let onlyMembership = memberships.items.first {
                 try await HGAuthenticationService().selectMembership(teamID: onlyMembership.teamID)
+                teamFlowHasPreviousScreen = false
                 showsTeamFlow = false
                 return
             }
+            teamFlowHasPreviousScreen = false
             showsTeamFlow = true
         } catch {
             // Keep the authenticated worker in the team-selection flow so the API error is visible.
+            teamFlowHasPreviousScreen = false
             showsTeamFlow = true
         }
     }
@@ -129,6 +180,7 @@ struct HeatGuardApp: App {
     private func finishTeamSelection() {
         isAuthenticated = true
         showsTeamFlow = false
+        teamFlowHasPreviousScreen = false
         startsAccountRegistration = false
         pendingInvitationToken = nil
     }
@@ -139,6 +191,7 @@ struct HeatGuardApp: App {
         pendingInvitationToken = nil
         guard isAuthenticated else {
             showsTeamFlow = false
+            teamFlowHasPreviousScreen = false
             return
         }
         // 현장 선택이 확인되기 전에 홈을 먼저 그리면 홈 API가 403으로 실패하므로, 확인 후에만 닫는다.
@@ -148,6 +201,7 @@ struct HeatGuardApp: App {
     @MainActor
     private func handleSessionEnded() {
         HGAuthenticationService().endLocalSession()
+        restoredProfile = nil
         isAuthenticated = false
         showsTeamFlow = false
         sessionRestoreError = nil
@@ -181,6 +235,7 @@ struct HeatGuardApp: App {
         guard let token, !token.isEmpty else { return }
         pendingInvitationToken = token
         startsAccountRegistration = false
+        teamFlowHasPreviousScreen = true
         showsTeamFlow = true
     }
 
