@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ChecklistRoundDetailView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let roundID: String
     let date: String
@@ -12,7 +13,9 @@ struct ChecklistRoundDetailView: View {
     @State private var round: HGChecklistRound?
     @State private var rounds: HGChecklistRounds?
     @State private var isLoading = true
-    @State private var isSaving = false
+    /// 저장 중인 항목만 표시·잠금해서 다른 항목은 계속 체크할 수 있게 한다.
+    @State private var savingItemIDs: Set<String> = []
+    @State private var checkFeedbackTrigger = 0
     @State private var error: HGErrorPresentation?
 
     init(
@@ -32,7 +35,9 @@ struct ChecklistRoundDetailView: View {
     private var checkedCount: Int { round?.items.filter(\.checked).count ?? 0 }
     private var totalCount: Int { round?.items.count ?? 0 }
     private var isComplete: Bool { round?.isComplete == true }
-    private var canEdit: Bool { round?.status == .inProgress && !isSaving && !isLoading }
+    private var isSaving: Bool { !savingItemIDs.isEmpty }
+    private var canEdit: Bool { round?.status == .inProgress && !isLoading }
+    private var motion: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.25) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -83,6 +88,7 @@ struct ChecklistRoundDetailView: View {
             .background(HGColor.appBackground)
         }
         .hgRouteNavigationHeader(title: "체크리스트")
+        .sensoryFeedback(.selection, trigger: checkFeedbackTrigger)
         .task { await loadRound() }
         .alert(
             error?.title ?? "체크리스트 오류",
@@ -135,11 +141,14 @@ struct ChecklistRoundDetailView: View {
                         .fill(isComplete ? HGColor.checklistSuccess : HGColor.primary)
                         .frame(width: geometry.size.width * progress)
                 }
+                .animation(motion, value: progress)
             }
             .frame(height: 6)
             Text("체크리스트 \(checkedCount) / \(totalCount) 완료 · \(round?.progressPercent ?? 0)%")
                 .font(HGFont.medium(12, relativeTo: .caption))
                 .foregroundStyle(isComplete ? HGColor.checklistSuccess : HGColor.primary)
+                .contentTransition(.numericText())
+                .animation(motion, value: checkedCount)
         }
         .padding(16)
         .background(HGColor.surface, in: RoundedRectangle(cornerRadius: 14))
@@ -192,6 +201,7 @@ struct ChecklistRoundDetailView: View {
                         Image(systemName: "checkmark")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(.white)
+                            .transition(.scale(scale: 0.4).combined(with: .opacity))
                     }
                 }
                 .frame(width: 22, height: 22)
@@ -199,7 +209,7 @@ struct ChecklistRoundDetailView: View {
                     .font(HGFont.medium(13, relativeTo: .subheadline))
                     .foregroundStyle(item.checked ? HGColor.secondaryText : HGColor.primaryText)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if isSaving {
+                if savingItemIDs.contains(item.id) {
                     ProgressView().controlSize(.small).tint(HGColor.primary)
                 }
             }
@@ -248,10 +258,12 @@ struct ChecklistRoundDetailView: View {
 
     @MainActor
     private func toggle(_ item: HGChecklistRound.Item) async {
-        guard canEdit, let index = round?.items.firstIndex(where: { $0.id == item.id }) else { return }
-        let previousValue = item.checked
-        round?.items[index].checked.toggle()
-        isSaving = true
+        guard canEdit, !savingItemIDs.contains(item.id),
+              let previousValue = round?.items.first(where: { $0.id == item.id })?.checked else { return }
+        setChecked(!previousValue, for: item.id)
+        savingItemIDs.insert(item.id)
+        checkFeedbackTrigger += 1
+        defer { savingItemIDs.remove(item.id) }
         do {
             let refreshed = try await service.updateRoundItem(
                 roundID: roundID,
@@ -259,14 +271,14 @@ struct ChecklistRoundDetailView: View {
                 isChecked: !previousValue,
                 date: date
             )
-            round = refreshed.round
+            round = keepingPendingChecks(in: refreshed.round, except: item.id)
             rounds = refreshed.rounds
             onRoundsUpdated(refreshed.rounds)
             error = nil
         } catch is CancellationError {
-            round?.items[index].checked = previousValue
+            setChecked(previousValue, for: item.id)
         } catch {
-            round?.items[index].checked = previousValue
+            setChecked(previousValue, for: item.id)
             let presentation = HGChecklistAPIErrorPresentation.make(from: error)
             if case HGAPIError.server(_, 409, "ROUND_NOT_OPEN") = error {
                 do {
@@ -280,6 +292,22 @@ struct ChecklistRoundDetailView: View {
             }
             self.error = presentation
         }
-        isSaving = false
+    }
+
+    private func setChecked(_ checked: Bool, for itemID: String) {
+        guard let index = round?.items.firstIndex(where: { $0.id == itemID }) else { return }
+        withAnimation(motion) { round?.items[index].checked = checked }
+    }
+
+    /// 다른 항목이 아직 저장 중이면, 먼저 끝난 응답이 그 항목의 화면 상태를 되돌리지 않게 유지한다.
+    private func keepingPendingChecks(in refreshed: HGChecklistRound, except itemID: String) -> HGChecklistRound {
+        var merged = refreshed
+        for index in merged.items.indices {
+            let id = merged.items[index].id
+            guard id != itemID, savingItemIDs.contains(id),
+                  let local = round?.items.first(where: { $0.id == id }) else { continue }
+            merged.items[index].checked = local.checked
+        }
+        return merged
     }
 }

@@ -4,6 +4,9 @@ struct SaveSuccessView: View {
     let result: HGRecordSaveResult
     let onConfirm: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hasAppeared = false
+
     init(result: HGRecordSaveResult, onConfirm: @escaping () -> Void = {}) {
         self.result = result
         self.onConfirm = onConfirm
@@ -17,6 +20,26 @@ struct SaveSuccessView: View {
             HGPrimaryButton(title: "확인", action: onConfirm)
                 .padding(.horizontal, 28)
         }
+        // 사진 연결을 다 확인하지 못했으면 성공 대신 주의 진동으로 구분한다.
+        .sensoryFeedback(isFullyVerified ? .success : .warning, trigger: hasAppeared) { _, appeared in appeared }
+        .onAppear {
+            guard !hasAppeared else { return }
+            guard !reduceMotion else {
+                hasAppeared = true
+                return
+            }
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.62)) {
+                hasAppeared = true
+            }
+        }
+    }
+
+    private var isShowingCheck: Bool { hasAppeared || reduceMotion }
+
+    private var isFullyVerified: Bool {
+        if result.draft.type == .thermometer, result.expectedPhotoCount == 0 { return true }
+        if case let .checked(count) = result.photoVerification { return count == result.expectedPhotoCount }
+        return false
     }
 
     private var successCard: some View {
@@ -25,11 +48,14 @@ struct SaveSuccessView: View {
                 Circle()
                     .fill(HGColor.successBackground)
                     .frame(width: 84, height: 84)
+                    .scaleEffect(isShowingCheck ? 1 : 0.6)
 
                 Image("SaveSuccessCheck")
                     .resizable()
                     .scaledToFit()
                     .frame(width: 53, height: 53)
+                    .scaleEffect(isShowingCheck ? 1 : 0.3)
+                    .opacity(isShowingCheck ? 1 : 0)
             }
 
             Text("기록이 저장됐어요")
