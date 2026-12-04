@@ -6,6 +6,8 @@ struct SaveFailureView: View {
     let onTemporarySave: () -> Void
     let onSiteSelection: () -> Void
 
+    @State private var hasAppeared = false
+
     init(
         failure: HGRecordSaveFailure,
         onRetry: @escaping () -> Void = {},
@@ -51,6 +53,9 @@ struct SaveFailureView: View {
             }
             .padding(.horizontal, 28)
         }
+        // 저장이 안 됐다는 걸 화면을 보지 않아도 알 수 있게 한 번 진동한다.
+        .sensoryFeedback(.error, trigger: hasAppeared) { _, appeared in appeared }
+        .onAppear { hasAppeared = true }
     }
 
     private var statusCard: some View {

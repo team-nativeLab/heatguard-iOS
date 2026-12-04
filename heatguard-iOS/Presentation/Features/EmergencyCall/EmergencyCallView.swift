@@ -41,6 +41,8 @@ struct EmergencyCallView: View {
                 .disabled(isCancelling || !canCancel)
                 .padding(.horizontal, HGEmergencyPopupLayout.actionHorizontalPadding)
         }
+        // 긴급 호출이 등록됐음을 화면을 보지 않아도 알 수 있게 한 번 진동한다.
+        .sensoryFeedback(.warning, trigger: hasAppeared) { _, appeared in appeared }
         .alert(error?.title ?? "긴급 호출 오류", isPresented: errorAlert) {
             Button("확인", role: .cancel) {}
         } message: {
