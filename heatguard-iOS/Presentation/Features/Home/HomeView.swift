@@ -543,12 +543,13 @@ struct HomeView: View {
         case .checklistOverview:
             ChecklistOverviewView(
                 siteName: dashboard.siteName,
-                teamName: dashboard.teamName
+                teamName: dashboard.teamName,
+                onSiteSelection: selectSiteFromChecklist
             ) { roundID, date in
                 flowPath.append(HomeFlowRoute.checklistRound(id: roundID, date: date))
             }
         case let .checklistRound(roundID, date):
-            ChecklistRoundDetailView(roundID: roundID, date: date)
+            ChecklistRoundDetailView(roundID: roundID, date: date, onSiteSelection: selectSiteFromChecklist)
         case .thermometer:
             ThermometerRecordView(weather: recordWeather,
                 teamName: dashboard.teamName,
@@ -767,6 +768,12 @@ struct HomeView: View {
         } catch {
             storedDraftError = error.localizedDescription
         }
+    }
+
+    /// 체크리스트에는 임시저장할 입력이 없으므로 흐름만 닫고 현장 선택으로 보낸다.
+    private func selectSiteFromChecklist() {
+        flowPath = NavigationPath()
+        onTeamSelectionRequested()
     }
 
     private func saveTemporaryAndSelectSite() {
