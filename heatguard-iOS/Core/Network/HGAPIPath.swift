@@ -24,6 +24,16 @@ enum HGAPIPath {
     static let teamInquiries = "/api/v1/team/inquiries"
     static let teamNotifications = "/api/v1/team/notifications"
 
+    /// 선택된 현장(팀)이 있어야 하는 API인지. `X-Team-Id` 헤더 부착과 현장 미선택 403 판별에 함께 쓴다.
+    /// 인증·현장 목록·초대 수락·날씨는 현장 선택 전에도 호출된다.
+    static func requiresSelectedSite(_ path: String) -> Bool {
+        guard path == teamHome || path.hasPrefix("\(teamHome)/") else { return false }
+        if path == teamWeather { return false }
+        return ![teamMemberships, "/api/v1/team/invitations"].contains {
+            path == $0 || path.hasPrefix("\($0)/")
+        }
+    }
+
     static func teamChecklistItem(id: String) -> String { "\(teamChecklist)/items/\(id)" }
     static func teamChecklistRound(id: String) -> String { "\(teamChecklistRounds)/\(encodedPathSegment(id))" }
     static func teamChecklistRoundItem(roundID: String, itemID: String) -> String {

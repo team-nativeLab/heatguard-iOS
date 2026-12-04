@@ -7,6 +7,7 @@ struct ChecklistRoundDetailView: View {
     let date: String
     private let service: HGChecklistService
     private let onRoundsUpdated: (HGChecklistRounds) -> Void
+    private let onSiteSelection: () -> Void
 
     @State private var round: HGChecklistRound?
     @State private var rounds: HGChecklistRounds?
@@ -18,12 +19,14 @@ struct ChecklistRoundDetailView: View {
         roundID: String,
         date: String,
         service: HGChecklistService = HGChecklistService(),
-        onRoundsUpdated: @escaping (HGChecklistRounds) -> Void = { _ in }
+        onRoundsUpdated: @escaping (HGChecklistRounds) -> Void = { _ in },
+        onSiteSelection: @escaping () -> Void = {}
     ) {
         self.roundID = roundID
         self.date = date
         self.service = service
         self.onRoundsUpdated = onRoundsUpdated
+        self.onSiteSelection = onSiteSelection
     }
 
     private var checkedCount: Int { round?.items.filter(\.checked).count ?? 0 }
@@ -85,7 +88,12 @@ struct ChecklistRoundDetailView: View {
             error?.title ?? "체크리스트 오류",
             isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })
         ) {
-            Button("다시 시도") { Task { await loadRound() } }
+            // 현장 미선택은 다시 시도해도 같은 오류가 나므로 현장 선택으로 보낸다.
+            if error?.isSiteSelectionRequired == true {
+                Button("현장 선택하기") { onSiteSelection() }
+            } else {
+                Button("다시 시도") { Task { await loadRound() } }
+            }
             Button("확인", role: .cancel) {}
         } message: {
             Text(error?.alertMessage ?? "")

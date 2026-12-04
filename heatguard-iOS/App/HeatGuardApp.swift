@@ -11,6 +11,7 @@ import SwiftUI
 struct HeatGuardApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var isRestoringSession = true
+    @State private var sessionRestoreError: HGErrorPresentation?
     @State private var hasFinishedIntro = false
     @State private var isAuthenticated = false
     @State private var showsTeamFlow = false
@@ -35,6 +36,15 @@ struct HeatGuardApp: App {
                 .onOpenURL(perform: handleIncomingURL)
                 .onReceive(NotificationCenter.default.publisher(for: .hgSessionExpired)) { notification in
                     handleSessionExpired(notification.object as? String)
+                }
+                .alert(sessionRestoreError?.title ?? "로그인 상태를 확인하지 못했습니다", isPresented: sessionRestoreErrorAlert) {
+                    Button("다시 시도") {
+                        sessionRestoreError = nil
+                        Task { await restoreSession() }
+                    }
+                    Button("로그인하기", role: .cancel) { sessionRestoreError = nil }
+                } message: {
+                    Text(sessionRestoreError?.alertMessage ?? "")
                 }
         }
     }
@@ -118,6 +128,9 @@ struct HeatGuardApp: App {
 
     @MainActor
     private func restoreSession() async {
+        isRestoringSession = true
+        sessionRestoreError = nil
+        defer { isRestoringSession = false }
         try? HGAuthTokenStore(account: "app-session-access-token").clear()
         UserDefaults.standard.removeObject(forKey: "selected-app-site-id")
         do {
@@ -127,8 +140,8 @@ struct HeatGuardApp: App {
             if isAuthenticated { await routeToSelectedTeamIfNeeded() }
         } catch {
             isAuthenticated = false
+            sessionRestoreError = HGErrorPresentation(error: error)
         }
-        isRestoringSession = false
     }
 
     @MainActor
@@ -174,13 +187,15 @@ struct HeatGuardApp: App {
 
     @MainActor
     private func closeTeamFlow() {
-        showsTeamFlow = false
-        teamFlowHasPreviousScreen = false
         startsAccountRegistration = false
         pendingInvitationToken = nil
-        if isAuthenticated {
-            Task { await routeToSelectedTeamIfNeeded() }
+        guard isAuthenticated else {
+            showsTeamFlow = false
+            teamFlowHasPreviousScreen = false
+            return
         }
+        // 현장 선택이 확인되기 전에 홈을 먼저 그리면 홈 API가 403으로 실패하므로, 확인 후에만 닫는다.
+        Task { await routeToSelectedTeamIfNeeded() }
     }
 
     @MainActor
@@ -189,6 +204,7 @@ struct HeatGuardApp: App {
         restoredProfile = nil
         isAuthenticated = false
         showsTeamFlow = false
+        sessionRestoreError = nil
     }
 
     @MainActor
@@ -199,6 +215,7 @@ struct HeatGuardApp: App {
         showsTeamFlow = false
     }
 
+    @MainActor
     private func handleIncomingURL(_ url: URL) {
         guard ["heatguard", "heartguard"].contains(url.scheme?.lowercased() ?? ""),
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
@@ -220,5 +237,12 @@ struct HeatGuardApp: App {
         startsAccountRegistration = false
         teamFlowHasPreviousScreen = true
         showsTeamFlow = true
+    }
+
+    private var sessionRestoreErrorAlert: Binding<Bool> {
+        Binding(
+            get: { sessionRestoreError != nil },
+            set: { if !$0 { sessionRestoreError = nil } }
+        )
     }
 }

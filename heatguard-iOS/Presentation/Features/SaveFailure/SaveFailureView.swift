@@ -4,15 +4,18 @@ struct SaveFailureView: View {
     let failure: HGRecordSaveFailure
     let onRetry: () -> Void
     let onTemporarySave: () -> Void
+    let onSiteSelection: () -> Void
 
     init(
         failure: HGRecordSaveFailure,
         onRetry: @escaping () -> Void = {},
-        onTemporarySave: @escaping () -> Void = {}
+        onTemporarySave: @escaping () -> Void = {},
+        onSiteSelection: @escaping () -> Void = {}
     ) {
         self.failure = failure
         self.onRetry = onRetry
         self.onTemporarySave = onTemporarySave
+        self.onSiteSelection = onSiteSelection
     }
 
     var body: some View {
@@ -39,8 +42,12 @@ struct SaveFailureView: View {
             .padding(.top, 26)
         } actions: {
             VStack(spacing: 14) {
-                HGPrimaryButton(title: "다시 시도하기", action: onRetry)
-                HGSecondaryButton(title: "임시저장 후 나가기", action: onTemporarySave)
+                if failure.isSiteSelectionRequired {
+                    HGPrimaryButton(title: "임시저장 후 현장 선택하기", action: onSiteSelection)
+                } else {
+                    HGPrimaryButton(title: "다시 시도하기", action: onRetry)
+                    HGSecondaryButton(title: "임시저장 후 나가기", action: onTemporarySave)
+                }
             }
             .padding(.horizontal, 28)
         }
@@ -62,7 +69,8 @@ struct SaveFailureView: View {
             Text("기록을 저장하지 못했어요")
                     .font(HGFont.bold(20, relativeTo: .title2))
                     .padding(.top, 34)
-                Text("네트워크 연결을 확인한 후 다시 시도해 주세요")
+                Text(guidance)
+                    .multilineTextAlignment(.center)
                     .font(HGFont.semiBold(15))
                     .foregroundStyle(HGColor.secondaryText)
                     .padding(.top, 15)
@@ -70,5 +78,11 @@ struct SaveFailureView: View {
             .frame(maxWidth: .infinity, minHeight: 178)
         }
         .padding(.horizontal, HGLayout.screenHorizontalPadding)
+    }
+
+    private var guidance: String {
+        if failure.isSiteSelectionRequired { return "현장을 선택한 후 다시 시도해 주세요" }
+        if failure.isNetworkFailure { return "네트워크 연결을 확인한 후 다시 시도해 주세요" }
+        return "잠시 후 다시 시도해 주세요"
     }
 }

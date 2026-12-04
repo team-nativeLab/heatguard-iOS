@@ -27,13 +27,29 @@ struct HGProfilePhotoService {
             throw HGProfilePhotoError.invalidURL
         }
 
-        let (data, urlResponse) = try await session.data(from: url)
+        let (bytes, urlResponse) = try await session.bytes(from: url)
         guard let httpResponse = urlResponse as? HTTPURLResponse,
               (200 ... 299).contains(httpResponse.statusCode),
               httpResponse.mimeType?.hasPrefix("image/") == true,
-              let image = UIImage(data: data) else {
+              httpResponse.url?.scheme?.lowercased() == "https" else {
             throw HGProfilePhotoError.downloadFailed
         }
+        guard httpResponse.expectedContentLength < 0
+                || httpResponse.expectedContentLength <= Int64(HGImageProcessing.maximumEncodedByteCount) else {
+            throw HGImageProcessingError.photoTooLarge
+        }
+
+        var data = Data()
+        if httpResponse.expectedContentLength > 0 {
+            data.reserveCapacity(Int(httpResponse.expectedContentLength))
+        }
+        for try await byte in bytes {
+            guard data.count < HGImageProcessing.maximumEncodedByteCount else {
+                throw HGImageProcessingError.photoTooLarge
+            }
+            data.append(byte)
+        }
+        let image = try HGImageProcessing.downsampledImage(from: data)
         HGProfilePhotoCache.shared.store(data)
         return image
     }
@@ -127,29 +143,7 @@ struct HGProfilePhotoService {
     }
 
     private static func jpegData(from image: UIImage) throws -> Data {
-        let maximumDimension: CGFloat = 2_048
-        let sourceSize = image.size
-        guard sourceSize.width > 0, sourceSize.height > 0 else {
-            throw HGProfilePhotoError.invalidImage
-        }
-
-        let scale = min(1, maximumDimension / max(sourceSize.width, sourceSize.height))
-        let targetSize = CGSize(width: sourceSize.width * scale, height: sourceSize.height * scale)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-        let resizedImage = UIGraphicsImageRenderer(size: targetSize, format: format).image { _ in
-            UIColor.white.setFill()
-            UIRectFill(CGRect(origin: .zero, size: targetSize))
-            image.draw(in: CGRect(origin: .zero, size: targetSize))
-        }
-
-        for quality in stride(from: 0.9, through: 0.4, by: -0.1) {
-            if let data = resizedImage.jpegData(compressionQuality: quality), data.count <= 5 * 1_024 * 1_024 {
-                return data
-            }
-        }
-        throw HGProfilePhotoError.invalidImage
+        try HGImageProcessing.jpegData(from: image, maximumByteCount: 5 * 1_024 * 1_024)
     }
 }
 

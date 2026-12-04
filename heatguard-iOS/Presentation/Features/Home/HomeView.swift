@@ -149,8 +149,13 @@ struct HomeView: View {
                 SaveSuccessView(result: value, onConfirm: returnToHome)
                     .interactiveDismissDisabled()
             case .failure(let value):
-                SaveFailureView(failure: value, onRetry: { resultSheet = nil }, onTemporarySave: saveTemporaryAndReturn)
-                    .interactiveDismissDisabled()
+                SaveFailureView(
+                    failure: value,
+                    onRetry: { resultSheet = nil },
+                    onTemporarySave: saveTemporaryAndReturn,
+                    onSiteSelection: saveTemporaryAndSelectSite
+                )
+                .interactiveDismissDisabled()
             }
         }
         .sheet(isPresented: $showsWithdrawalCompleted) {
@@ -480,10 +485,13 @@ struct HomeView: View {
                 requestTeamSelectionIfNeeded()
                 return
             }
+            let presentation = HGErrorPresentation(error: error)
             emergencyError = HGErrorPresentation(
                 title: "긴급 호출 상태를 확인하지 못했습니다",
-                message: "네트워크 연결을 확인한 뒤 다시 시도해주세요. 진행 중인 호출은 관리자에게 확인해주세요.",
-                diagnosticCode: HGErrorPresentation(error: error).diagnosticCode
+                message: presentation.isNetworkFailure
+                    ? "네트워크 연결을 확인한 뒤 다시 시도해주세요. 진행 중인 호출은 관리자에게 확인해주세요."
+                    : "\(presentation.message) 진행 중인 호출은 관리자에게 확인해주세요.",
+                diagnosticCode: presentation.diagnosticCode
             )
         }
     }
@@ -535,12 +543,13 @@ struct HomeView: View {
         case .checklistOverview:
             ChecklistOverviewView(
                 siteName: dashboard.siteName,
-                teamName: dashboard.teamName
+                teamName: dashboard.teamName,
+                onSiteSelection: selectSiteFromChecklist
             ) { roundID, date in
                 flowPath.append(HomeFlowRoute.checklistRound(id: roundID, date: date))
             }
         case let .checklistRound(roundID, date):
-            ChecklistRoundDetailView(roundID: roundID, date: date)
+            ChecklistRoundDetailView(roundID: roundID, date: date, onSiteSelection: selectSiteFromChecklist)
         case .thermometer:
             ThermometerRecordView(weather: recordWeather,
                 teamName: dashboard.teamName,
@@ -761,6 +770,27 @@ struct HomeView: View {
         }
     }
 
+    /// 체크리스트에는 임시저장할 입력이 없으므로 흐름만 닫고 현장 선택으로 보낸다.
+    private func selectSiteFromChecklist() {
+        flowPath = NavigationPath()
+        onTeamSelectionRequested()
+    }
+
+    private func saveTemporaryAndSelectSite() {
+        guard let failedDraft else { return }
+
+        do {
+            try HGRecordDraftStore().save(draft: failedDraft, images: failedImages)
+            storedDraft = HGStoredRecordDraft(draft: failedDraft, images: failedImages)
+            clearResumeState()
+            resultSheet = nil
+            flowPath = NavigationPath()
+            onTeamSelectionRequested()
+        } catch {
+            storedDraftError = error.localizedDescription
+        }
+    }
+
     private func resumedDraft(for type: HGRecordType) -> HGRecordDraft? {
         guard isResumingStoredDraft, storedDraft?.draft.type == type else { return nil }
         return storedDraft?.draft
@@ -941,9 +971,10 @@ enum HGHomeWeatherRefreshWarning {
 
 private extension Error {
     var requiresTeamSelection: Bool {
-        guard let apiError = self as? HGAPIError,
-              case let .server(_, statusCode, serverCode) = apiError else { return false }
-        return statusCode == 403 && serverCode == "TEAM_MEMBERSHIP_REQUIRED"
+        guard let apiError = self as? HGAPIError else { return false }
+        if case .siteSelectionRequired = apiError { return true }
+        guard case let .server(_, statusCode, serverCode) = apiError else { return false }
+        return statusCode == 403 && serverCode == HGAPIError.teamMembershipRequiredCode
     }
 }
 
