@@ -16,6 +16,7 @@ struct ChecklistRoundDetailView: View {
     /// 저장 중인 항목만 표시·잠금해서 다른 항목은 계속 체크할 수 있게 한다.
     @State private var savingItemIDs: Set<String> = []
     @State private var checkFeedbackTrigger = 0
+    @State private var failureFeedbackTrigger = 0
     @State private var error: HGErrorPresentation?
 
     init(
@@ -38,6 +39,9 @@ struct ChecklistRoundDetailView: View {
     private var isSaving: Bool { !savingItemIDs.isEmpty }
     private var canEdit: Bool { round?.status == .inProgress && !isLoading }
     private var motion: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.25) }
+    private var sortedItems: [HGChecklistRound.Item] {
+        round?.items.sorted { $0.sortOrder < $1.sortOrder } ?? []
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -57,11 +61,11 @@ struct ChecklistRoundDetailView: View {
                             .font(HGFont.regular(13, relativeTo: .subheadline))
                             .foregroundStyle(HGColor.secondaryText)
                             .frame(maxWidth: .infinity, minHeight: 100)
-                    } else if let round {
+                    } else if round != nil {
                         VStack(spacing: 0) {
-                            ForEach(round.items.sorted { $0.sortOrder < $1.sortOrder }) { item in
+                            ForEach(sortedItems) { item in
                                 itemRow(item)
-                                if item.id != round.items.sorted(by: { $0.sortOrder < $1.sortOrder }).last?.id {
+                                if item.id != sortedItems.last?.id {
                                     Rectangle().fill(HGColor.homeTimelineLine).frame(height: 1)
                                 }
                             }
@@ -89,6 +93,8 @@ struct ChecklistRoundDetailView: View {
         }
         .hgRouteNavigationHeader(title: "체크리스트")
         .sensoryFeedback(.selection, trigger: checkFeedbackTrigger)
+        // 저장 실패로 체크가 되돌아갔다는 걸 화면을 보지 않아도 알 수 있게 한다.
+        .sensoryFeedback(.error, trigger: failureFeedbackTrigger)
         .task { await loadRound() }
         .alert(
             error?.title ?? "체크리스트 오류",
@@ -279,10 +285,12 @@ struct ChecklistRoundDetailView: View {
             setChecked(previousValue, for: item.id)
         } catch {
             setChecked(previousValue, for: item.id)
+            failureFeedbackTrigger += 1
             let presentation = HGChecklistAPIErrorPresentation.make(from: error)
             if case HGAPIError.server(_, 409, "ROUND_NOT_OPEN") = error {
                 do {
-                    round = try await service.fetchRound(id: roundID, date: date)
+                    let latest = try await service.fetchRound(id: roundID, date: date)
+                    round = keepingPendingChecks(in: latest, except: item.id)
                     let updatedRounds = try await service.fetchRounds(date: date)
                     rounds = updatedRounds
                     onRoundsUpdated(updatedRounds)

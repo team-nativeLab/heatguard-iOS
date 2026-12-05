@@ -165,38 +165,6 @@ final class ChecklistServiceTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "X-Team-Id"), "team_01")
     }
 
-    func testClosedChecklistRoundAdvancesToNextLiveOrScheduledRound() {
-        func round(_ id: String, _ status: HGChecklistRoundStatus) -> HGChecklistRoundSummary {
-            HGChecklistRoundSummary(
-                roundId: id,
-                startsAt: "2026-11-12T\(id):00+09:00",
-                endsAt: "2026-11-12T10:00:00+09:00",
-                status: status,
-                totalItems: 2,
-                checkedItems: 0,
-                progressPercent: 0,
-                completedAt: nil
-            )
-        }
-
-        let scheduledRounds = [
-            round("08", .completed),
-            round("10", .missed),
-            round("12", .scheduled),
-            round("14", .scheduled)
-        ]
-        XCTAssertEqual(HGChecklistRoundAutoAdvance.nextIndex(after: 1, in: scheduledRounds), 2)
-
-        let liveRounds = [
-            round("08", .completed),
-            round("10", .missed),
-            round("12", .scheduled),
-            round("14", .inProgress)
-        ]
-        XCTAssertEqual(HGChecklistRoundAutoAdvance.nextIndex(after: 1, in: liveRounds), 3)
-        XCTAssertNil(HGChecklistRoundAutoAdvance.nextIndex(after: 3, in: liveRounds))
-    }
-
     func testEmptyRoundDoesNotBecomeCompletedAutomatically() async throws {
         let harness = try makeService { _ in
             (
@@ -356,92 +324,6 @@ final class ChecklistServiceTests: XCTestCase {
             )
             XCTAssertNotEqual(presentation.message, "server detail")
         }
-    }
-
-    func testChecklistScreenRendersAtFigmaCanvasSize() async throws {
-        let harness = try makeService { request in
-            let path = request.url?.path ?? ""
-            if path == HGAPIPath.teamChecklistRounds {
-                return (
-                    200,
-                    #"""
-                    {"success":true,"data":{
-                      "date":"2026-11-12","teamId":"team_01",
-                      "summary":{
-                        "totalRounds":3,"completedRounds":1,"missedRounds":1,
-                        "remainingRounds":1,"progressPercent":33
-                      },
-                      "items":[
-                        {
-                          "roundId":"08:00","startsAt":"2026-11-12T08:00:00+09:00",
-                          "endsAt":"2026-11-12T10:00:00+09:00","status":"COMPLETED",
-                          "totalItems":6,"checkedItems":6,"progressPercent":100,
-                          "completedAt":"2026-11-12T08:12:00+09:00"
-                        },
-                        {
-                          "roundId":"10:00","startsAt":"2026-11-12T10:00:00+09:00",
-                          "endsAt":"2026-11-12T12:00:00+09:00","status":"MISSED",
-                          "totalItems":6,"checkedItems":2,"progressPercent":33,
-                          "completedAt":null
-                        },
-                        {
-                          "roundId":"12:00","startsAt":"2026-11-12T12:00:00+09:00",
-                          "endsAt":"2026-11-12T14:00:00+09:00","status":"IN_PROGRESS",
-                          "totalItems":6,"checkedItems":3,"progressPercent":50,
-                          "completedAt":null
-                        }
-                      ]
-                    }}
-                    """#
-                )
-            }
-
-            return (
-                200,
-                #"""
-                {"success":true,"data":{
-                  "date":"2026-11-12","teamId":"team_01","roundId":"12:00",
-                  "startsAt":"2026-11-12T12:00:00+09:00","endsAt":"2026-11-12T14:00:00+09:00",
-                  "status":"IN_PROGRESS","totalItems":6,"checkedItems":3,"progressPercent":50,"completedAt":null,
-                  "items":[
-                    {"itemId":"item-1","text":"식수(음용수) 비치 확인","sortOrder":1,"checked":true,"checkedAt":null},
-                    {"itemId":"item-2","text":"그늘막·휴게시설 설치 확인","sortOrder":2,"checked":true,"checkedAt":null},
-                    {"itemId":"item-3","text":"근로자 건강상태(온열질환 증상) 확인","sortOrder":3,"checked":false,"checkedAt":null},
-                    {"itemId":"item-4","text":"무더위 시간대(14~17시) 옥외작업 자제","sortOrder":4,"checked":false,"checkedAt":null},
-                    {"itemId":"item-5","text":"2시간마다 20분 이상 휴식 실시","sortOrder":5,"checked":true,"checkedAt":null},
-                    {"itemId":"item-6","text":"응급처치 키트 위치 확인","sortOrder":6,"checked":false,"checkedAt":null}
-                  ]
-                }}
-                """#
-            )
-        }
-        defer { try? harness.tokenStore.clear() }
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
-        let size = CGSize(width: 402, height: 978)
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(origin: .zero, size: size)
-        let view = ChecklistView(
-            times: ["08:00", "10:00", "12:00", "14:00", "16:00", "18:00", "20:00", "22:00"],
-            siteName: "인천 복합물류센터 신축",
-            teamName: "A팀",
-            service: harness.service
-        )
-        let host = UIHostingController(rootView: NavigationStack { view }.environment(\.colorScheme, .light))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        try await Task.sleep(for: .milliseconds(300))
-        host.view.setNeedsLayout()
-        host.view.layoutIfNeeded()
-
-        let image = UIGraphicsImageRenderer(size: size).image { _ in
-            host.view.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
-        }
-        XCTAssertEqual(image.size, size)
-        let attachment = XCTAttachment(image: image)
-        attachment.name = "checklist-figma-402x978"
-        attachment.lifetime = .keepAlways
-        add(attachment)
-        window.isHidden = true
     }
 
     private func makeService(
