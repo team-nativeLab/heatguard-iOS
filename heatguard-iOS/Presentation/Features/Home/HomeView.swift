@@ -380,7 +380,7 @@ struct HomeView: View {
             ) {
                 contactSiteManager()
             }
-            Divider().padding(.leading, 16)
+            Divider().padding(.horizontal, 16)
             HomeActionRow(
                 icon: "HomeEmergencyPhone",
                 title: "긴급 호출",

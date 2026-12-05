@@ -5,6 +5,11 @@ struct HGHomeWeatherSummary: View {
     let isCompact: Bool
     let refreshWarningText: String?
 
+    /// 날씨 그림이 화면 끝까지 퍼지도록 바깥으로 넓힌 만큼이다.
+    static let bleedInset: CGFloat = 12
+    /// 글자와 박스를 아래 "데이터 기록" 제목·카드와 같은 왼쪽 선에 맞춘다.
+    static let contentInset: CGFloat = bleedInset
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { timeline in
             VStack(alignment: .leading, spacing: 0) {
@@ -14,11 +19,11 @@ struct HGHomeWeatherSummary: View {
                             heatLevelTitle: weather.heatLevelTitle,
                             coldWaveWarning: weather.coldWaveWarning
                         )
-                        .padding(.leading, isCompact ? 13 : 23)
+                        .padding(.leading, Self.contentInset)
 
                         Text(weather.measurementTitle)
                             .font(HGFont.medium(isCompact ? 11 : 12, relativeTo: .caption))
-                            .padding(.leading, isCompact ? 13 : 20)
+                            .padding(.leading, Self.contentInset)
                             .padding(.top, 16)
 
                         HStack(alignment: .center, spacing: isCompact ? 6 : 8) {
@@ -36,15 +41,17 @@ struct HGHomeWeatherSummary: View {
                                     .accessibilityLabel(weather.temperatureDeltaText ?? deltaText)
                             }
                         }
-                        .padding(.leading, isCompact ? 13 : 21)
+                        .padding(.leading, Self.contentInset)
 
                         Text("습도 \(weather.humidityText) · 체감온도 \(weather.apparentTemperatureText)")
                             .font(HGFont.regular(12, relativeTo: .caption))
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
-                            .padding(.leading, isCompact ? 13 : 20)
+                            .padding(.leading, Self.contentInset)
                             .padding(.top, isCompact ? 6 : 8)
                     }
+                    // 남은 폭을 Spacer와 나누지 않고 먼저 받아야 배지가 한 줄에 들어간다.
+                    .layoutPriority(1)
                     Spacer(minLength: 0)
                     Group {
                         if let assetName = weather.skyIllustrationAssetName(at: timeline.date) {
@@ -76,7 +83,7 @@ struct HGHomeWeatherSummary: View {
                         .foregroundStyle(weather.observationStatusIsWarning ? Color.orange : HGColor.secondaryText)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                        .padding(.leading, 20)
+                        .padding(.leading, Self.contentInset)
                         .padding(.top, isCompact ? 2 : 4)
                         .accessibilityLabel("날씨 측정 상태: \(observationDescription)")
                 }
@@ -108,7 +115,7 @@ struct HGHomeWeatherSummary: View {
                 .frame(height: isCompact ? 88 : 78)
                 .background(HGColor.surface, in: RoundedRectangle(cornerRadius: 16))
                 .shadow(color: .black.opacity(0.06), radius: 8, y: 4)
-                .padding(.horizontal, 26)
+                .padding(.horizontal, Self.contentInset)
                 .padding(.top, isCompact ? 10 : 17)
 
                 if refreshWarningText == nil {
@@ -123,13 +130,13 @@ struct HGHomeWeatherSummary: View {
                         .font(HGFont.regular(11, relativeTo: .caption))
                         .foregroundStyle(HGColor.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 26)
+                        .padding(.horizontal, Self.contentInset)
                         .padding(.top, 12)
                         .padding(.bottom, 8)
                         .accessibilityIdentifier("home.weatherRefreshWarning")
                 }
             }
-            .padding(.horizontal, -12)
+            .padding(.horizontal, -Self.bleedInset)
             .foregroundStyle(HGColor.primaryText)
         }
     }
