@@ -358,9 +358,15 @@ struct HomeView: View {
         .foregroundStyle(HGColor.primaryText)
         .padding(.horizontal, 20)
         .padding(.vertical, isCompact ? 16 : 20)
-        .frame(maxWidth: .infinity, minHeight: isCompact ? 120 : 136, alignment: .leading)
+        // 타임라인이 없으면 안내 문구 한 줄만 남으므로 최소 높이를 두지 않아 빈 박스처럼 보이지 않게 한다.
+        .frame(maxWidth: .infinity, minHeight: hasCheckTimeline ? (isCompact ? 120 : 136) : nil, alignment: .topLeading)
         .background(HGColor.surface, in: RoundedRectangle(cornerRadius: 16))
         .accessibilityHint("체크리스트 항목을 확인하고 체크합니다")
+    }
+
+    private var hasCheckTimeline: Bool {
+        if let checklistRounds { return !checklistRounds.items.isEmpty }
+        return !checklist.times.isEmpty
     }
 
     private func contactCard(isCompact: Bool) -> some View {
