@@ -4,6 +4,7 @@ struct ChecklistOverviewView: View {
     let siteName: String?
     let teamName: String?
     let onOpenChecklist: (String, String) -> Void
+    private let onSiteSelection: () -> Void
 
     @State private var rounds: HGChecklistRounds?
     @State private var isLoading = true
@@ -14,11 +15,13 @@ struct ChecklistOverviewView: View {
         siteName: String?,
         teamName: String?,
         service: HGChecklistService = HGChecklistService(),
+        onSiteSelection: @escaping () -> Void = {},
         onOpenChecklist: @escaping (String, String) -> Void
     ) {
         self.siteName = siteName
         self.teamName = teamName
         self.service = service
+        self.onSiteSelection = onSiteSelection
         self.onOpenChecklist = onOpenChecklist
     }
 
@@ -134,7 +137,12 @@ struct ChecklistOverviewView: View {
         .hgRouteNavigationHeader(title: "체크리스트")
         .task { await loadRounds() }
         .alert(error?.title ?? "체크리스트 오류", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button("다시 시도") { Task { await loadRounds() } }
+            // 현장 미선택은 다시 시도해도 같은 오류가 나므로 현장 선택으로 보낸다.
+            if error?.isSiteSelectionRequired == true {
+                Button("현장 선택하기") { onSiteSelection() }
+            } else {
+                Button("다시 시도") { Task { await loadRounds() } }
+            }
             Button("확인", role: .cancel) {}
         } message: { Text(error?.alertMessage ?? "") }
     }

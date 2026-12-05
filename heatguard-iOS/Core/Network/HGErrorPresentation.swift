@@ -26,6 +26,13 @@ struct HGErrorPresentation: Hashable {
             return
         }
 
+        if let imageError = error as? HGImageProcessingError {
+            title = "사진 처리 오류"
+            message = imageError.localizedDescription
+            diagnosticCode = imageError == .photoTooLarge ? "PHOTO_TOO_LARGE" : "INVALID_PHOTO"
+            return
+        }
+
         if let emergencyError = error as? HGEmergencyCallError {
             title = "긴급 호출 오류"
             message = emergencyError.localizedDescription
@@ -43,6 +50,15 @@ struct HGErrorPresentation: Hashable {
         title = "처리 중 오류가 발생했습니다"
         message = error.localizedDescription
         diagnosticCode = String(describing: type(of: error))
+    }
+
+    var isNetworkFailure: Bool {
+        diagnosticCode.hasPrefix("URL_ERROR_")
+    }
+
+    var isSiteSelectionRequired: Bool {
+        diagnosticCode == HGAPIError.siteSelectionRequired.diagnosticCode
+            || diagnosticCode == "HTTP 403 · \(HGAPIError.teamMembershipRequiredCode)"
     }
 
     var alertMessage: String {

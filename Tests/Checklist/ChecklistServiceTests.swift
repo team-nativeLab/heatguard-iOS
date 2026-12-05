@@ -14,6 +14,23 @@ final class ChecklistServiceTests: XCTestCase {
         super.tearDown()
     }
 
+    func testMissingSelectedSiteFailsAsSiteSelectionWithoutRequest() async throws {
+        let harness = try makeService { _ in (200, #"{"success":true,"data":{"items":[]}}"#) }
+        defer { try? harness.tokenStore.clear() }
+        let userDefaults = try XCTUnwrap(UserDefaults(suiteName: "heatguard.checklist-tests"))
+        HGSessionStateStore(userDefaults: userDefaults).clearSelectedTeamID()
+
+        do {
+            _ = try await harness.service.fetchItems()
+            XCTFail("선택된 현장이 없으면 요청 전에 실패해야 합니다")
+        } catch {
+            let presentation = HGChecklistAPIErrorPresentation.make(from: error)
+            XCTAssertEqual(presentation.diagnosticCode, "SITE_SELECTION_REQUIRED")
+            XCTAssertTrue(presentation.isSiteSelectionRequired)
+        }
+        XCTAssertTrue(harness.requests.requests.isEmpty)
+    }
+
     func testFetchItemsUsesAuthenticatedChecklistEndpoint() async throws {
         let harness = try makeService { _ in
             (
@@ -320,7 +337,7 @@ final class ChecklistServiceTests: XCTestCase {
         }
         let cases = [
             ErrorCase(status: 400, code: "VALIDATION_ERROR", expectedTitle: "체크 요청을 확인해주세요"),
-            ErrorCase(status: 403, code: "TEAM_MEMBERSHIP_REQUIRED", expectedTitle: "팀 권한을 확인해주세요"),
+            ErrorCase(status: 403, code: "TEAM_MEMBERSHIP_REQUIRED", expectedTitle: "현장 권한을 확인해주세요"),
             ErrorCase(status: 404, code: "RESOURCE_NOT_FOUND", expectedTitle: "회차 정보를 찾을 수 없습니다"),
             ErrorCase(status: 409, code: "ROUND_NOT_OPEN", expectedTitle: "체크할 수 없는 회차입니다")
         ]
