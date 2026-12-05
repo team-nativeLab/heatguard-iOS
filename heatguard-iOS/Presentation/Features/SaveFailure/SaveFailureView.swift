@@ -71,7 +71,7 @@ struct SaveFailureView: View {
                         .scaledToFit()
                         .frame(width: 59, height: 59)
                 }
-            Text("기록을 저장하지 못했어요")
+                Text("기록을 저장하지 못했어요")
                     .font(HGFont.bold(20, relativeTo: .title2))
                     .padding(.top, 34)
                 Text(guidance)
