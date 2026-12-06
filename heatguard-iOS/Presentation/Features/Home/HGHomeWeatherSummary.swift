@@ -10,6 +10,13 @@ struct HGHomeWeatherSummary: View {
     /// 글자와 박스를 아래 "데이터 기록" 제목·카드와 같은 왼쪽 선에 맞춘다.
     static let contentInset: CGFloat = bleedInset
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// '동작 줄이기'가 켜져 있으면 기존처럼 물방울·눈송이가 그려진 멈춘 그림을 보여준다.
+    private var animatedPrecipitation: HGWeatherPrecipitationKind? {
+        reduceMotion ? nil : HGWeatherPrecipitationKind(skyStatus: weather.skyStatus)
+    }
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { timeline in
             VStack(alignment: .leading, spacing: 0) {
@@ -54,7 +61,14 @@ struct HGHomeWeatherSummary: View {
                     .layoutPriority(1)
                     Spacer(minLength: 0)
                     Group {
-                        if let assetName = weather.skyIllustrationAssetName(at: timeline.date) {
+                        if let precipitation = animatedPrecipitation {
+                            // 움직이는 비·눈과 겹치지 않게 물방울·눈송이가 그려지지 않은 구름 그림만 쓴다.
+                            Image("WeatherCloudy")
+                                .resizable()
+                                .scaledToFit()
+                                .brightness(precipitation == .rain ? -0.1 : -0.03)
+                                .colorMultiply(precipitation == .rain ? Color(red: 0.86, green: 0.91, blue: 1) : .white)
+                        } else if let assetName = weather.skyIllustrationAssetName(at: timeline.date) {
                             Image(assetName)
                                 .resizable()
                                 .scaledToFit()
@@ -68,8 +82,9 @@ struct HGHomeWeatherSummary: View {
                         }
                     }
                     .frame(width: isCompact ? 82 : 159, height: isCompact ? 90 : 121)
-                    .overlay {
-                        if let precipitation = HGWeatherPrecipitationKind(skyStatus: weather.skyStatus) {
+                    // 구름 뒤에서 내리기 시작해 구름 아래로 빠져나오게 그림 뒤에 둔다.
+                    .background(alignment: .top) {
+                        if let precipitation = animatedPrecipitation {
                             HGWeatherPrecipitationOverlay(kind: precipitation)
                         }
                     }
