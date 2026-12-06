@@ -23,6 +23,14 @@ final class HomeWeatherLayoutTests: XCTestCase {
         XCTAssertEqual(weather(delta: nil, availability: nil, skyStatus: nil).skyIllustrationAssetName, "WeatherSunny")
     }
 
+    func testPrecipitationKindFollowsSkyStatus() {
+        XCTAssertEqual(HGWeatherPrecipitationKind(skyStatus: "RAIN"), .rain)
+        XCTAssertEqual(HGWeatherPrecipitationKind(skyStatus: "SNOW"), .snow)
+        XCTAssertNil(HGWeatherPrecipitationKind(skyStatus: "CLEAR"))
+        XCTAssertNil(HGWeatherPrecipitationKind(skyStatus: "CLOUDY"))
+        XCTAssertNil(HGWeatherPrecipitationKind(skyStatus: nil))
+    }
+
     func testWeatherIconsReflectBackendSkyStatus() {
         XCTAssertEqual(weather(delta: nil, skyStatus: "CLEAR").skySymbol, "sun.max.fill")
         XCTAssertEqual(weather(delta: nil, skyStatus: "PARTLY_CLOUDY").skySymbol, "cloud.sun.fill")

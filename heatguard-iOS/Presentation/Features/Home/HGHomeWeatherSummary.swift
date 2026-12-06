@@ -68,6 +68,11 @@ struct HGHomeWeatherSummary: View {
                         }
                     }
                     .frame(width: isCompact ? 82 : 159, height: isCompact ? 90 : 121)
+                    .overlay {
+                        if let precipitation = HGWeatherPrecipitationKind(skyStatus: weather.skyStatus) {
+                            HGWeatherPrecipitationOverlay(kind: precipitation)
+                        }
+                    }
                     .offset(y: -2)
                 }
 
