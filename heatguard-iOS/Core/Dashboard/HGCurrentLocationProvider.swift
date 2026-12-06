@@ -34,6 +34,10 @@ final class HGCurrentLocationProvider: NSObject, CLLocationManagerDelegate {
         guard continuation == nil else {
             throw LocationError.requestInProgress
         }
+        // 날씨는 km 단위면 충분하므로, 최근에 잡힌 위치가 있으면 GPS를 새로 기다리지 않는다.
+        if let recent = recentLocation(asOf: .now) {
+            return recent
+        }
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<CLLocationCoordinate2D, Error>) in
@@ -55,6 +59,20 @@ final class HGCurrentLocationProvider: NSObject, CLLocationManagerDelegate {
                 self?.finish(with: .failure(CancellationError()))
             }
         }
+    }
+
+    static let recentLocationMaximumAge: TimeInterval = 5 * 60
+    static let recentLocationMaximumAccuracy: CLLocationAccuracy = 3_000
+
+    private func recentLocation(asOf date: Date) -> CLLocationCoordinate2D? {
+        let status = manager.authorizationStatus
+        guard status == .authorizedWhenInUse || status == .authorizedAlways,
+              let location = manager.location,
+              location.horizontalAccuracy >= 0,
+              location.horizontalAccuracy <= Self.recentLocationMaximumAccuracy,
+              date.timeIntervalSince(location.timestamp) <= Self.recentLocationMaximumAge,
+              CLLocationCoordinate2DIsValid(location.coordinate) else { return nil }
+        return location.coordinate
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {

@@ -901,24 +901,33 @@ extension HomeView {
             do {
                 let loadedDashboard = try await HGDashboardService().fetchHomeDashboard()
                 hasRequestedTeamSelection = false
-                dashboard = loadedDashboard
+                // 홈 응답에는 날씨가 없을 수 있다. 다시 불러올 때 이미 받아 둔 위치 날씨를 지우지 않는다.
+                if loadedDashboard.weather.temperature == nil, dashboard.weather.temperature != nil {
+                    dashboard = loadedDashboard.replacingWeather(dashboard.weather)
+                } else {
+                    dashboard = loadedDashboard
+                }
                 unreadNotificationCount = loadedDashboard.unreadNotificationCount
                 checklist = loadedDashboard.checklist
                 dashboardError = nil
-                await refreshCurrentLocationWeather(forceRefresh: forceLocationWeatherRefresh)
 
-                do {
-                    let rounds = try await HGChecklistService().fetchRounds()
+                // 위치 날씨와 체크 회차를 동시에 받아 체크 시간이 날씨를 기다리지 않게 한다.
+                async let weatherRefresh: Void = refreshCurrentLocationWeather(
+                    forceRefresh: forceLocationWeatherRefresh
+                )
+                let loadedRounds = try? await HGChecklistService().fetchRounds()
+                if let rounds = loadedRounds {
                     checklistRounds = rounds
                     checklist = HGChecklistSummary(
                         times: loadedDashboard.checklist.times,
                         checkedCount: rounds.items.reduce(0) { $0 + $1.checkedItems },
                         totalCount: rounds.items.reduce(0) { $0 + $1.totalItems }
                     )
-                } catch {
+                } else {
                     checklistRounds = nil
                     checklist = loadedDashboard.checklist
                 }
+                await weatherRefresh
                 return
             } catch {
                 guard !error.hgIsNetworkCancellation else { return }
