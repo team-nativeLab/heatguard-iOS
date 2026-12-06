@@ -9,6 +9,14 @@ struct HGHomeWeatherSummary: View {
     static let bleedInset: CGFloat = 12
     /// 글자와 박스를 아래 "데이터 기록" 제목·카드와 같은 왼쪽 선에 맞춘다.
     static let contentInset: CGFloat = bleedInset
+    static let illustrationScale: CGFloat = 1.2
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// '동작 줄이기'가 켜져 있으면 기존처럼 물방울·눈송이가 그려진 멈춘 그림을 보여준다.
+    private var animatedPrecipitation: HGWeatherPrecipitationKind? {
+        reduceMotion ? nil : HGWeatherPrecipitationKind(skyStatus: weather.skyStatus)
+    }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { timeline in
@@ -54,7 +62,14 @@ struct HGHomeWeatherSummary: View {
                     .layoutPriority(1)
                     Spacer(minLength: 0)
                     Group {
-                        if let assetName = weather.skyIllustrationAssetName(at: timeline.date) {
+                        if let precipitation = animatedPrecipitation {
+                            // 움직이는 비·눈과 겹치지 않게 물방울·눈송이가 그려지지 않은 구름 그림만 쓴다.
+                            Image("WeatherCloudy")
+                                .resizable()
+                                .scaledToFit()
+                                .brightness(precipitation == .rain ? -0.1 : -0.03)
+                                .colorMultiply(precipitation == .rain ? Color(red: 0.86, green: 0.91, blue: 1) : .white)
+                        } else if let assetName = weather.skyIllustrationAssetName(at: timeline.date) {
                             Image(assetName)
                                 .resizable()
                                 .scaledToFit()
@@ -68,7 +83,17 @@ struct HGHomeWeatherSummary: View {
                         }
                     }
                     .frame(width: isCompact ? 82 : 159, height: isCompact ? 90 : 121)
+                    // 구름 뒤에서 내리기 시작해 구름 아래로 빠져나오게 그림 뒤에 둔다.
+                    .background(alignment: .top) {
+                        if let precipitation = animatedPrecipitation {
+                            HGWeatherPrecipitationOverlay(kind: precipitation)
+                        }
+                    }
+                    // 왼쪽 온도·배지 칸 폭은 그대로 두고 그림만 오른쪽 기준으로 크게 보이게 한다.
+                    .scaleEffect(isCompact ? 1 : Self.illustrationScale, anchor: .trailing)
                     .offset(y: -2)
+                    // 온도가 길어 그림과 겹쳐도 글자·배지가 구름 위에 보이게 그림을 뒤로 보낸다.
+                    .zIndex(-1)
                 }
 
                 if weather.observationTimeText != nil || weather.observationStatusText != nil {
