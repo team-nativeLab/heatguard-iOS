@@ -51,8 +51,12 @@ struct HGWeatherPrecipitationCanvas: View {
                 drawRain(in: &context, size: size, layer: .far)
                 drawRain(in: &context, size: size, layer: .near)
             case .snow:
-                drawSnow(in: &context, size: size, layer: .far)
-                drawSnow(in: &context, size: size, layer: .near)
+                // 흰 눈이 밝은 배경에 묻히지 않게 연한 그림자를 깔아 윤곽을 살린다.
+                context.drawLayer { layer in
+                    layer.addFilter(.shadow(color: Self.snowShadowColor, radius: 1.4, x: 0, y: 0.6))
+                    drawSnow(in: &layer, size: size, layer: .far)
+                    drawSnow(in: &layer, size: size, layer: .near)
+                }
             }
         }
     }
@@ -69,7 +73,8 @@ struct HGWeatherPrecipitationCanvas: View {
     private static let emitTopRatio: CGFloat = 0.66
     private static let bottomFadeLength: CGFloat = 22
     private static let rainColor = Color(red: 0.27, green: 0.48, blue: 0.9)
-    private static let snowColor = Color(red: 0.42, green: 0.6, blue: 0.92)
+    private static let snowColor = Color.white
+    private static let snowShadowColor = Color(red: 0.25, green: 0.38, blue: 0.62).opacity(0.55)
 
     // MARK: - 비
 
@@ -145,7 +150,7 @@ struct HGWeatherPrecipitationCanvas: View {
                 context.stroke(
                     Self.crystalPath(center: center, radius: radius, rotation: rotation),
                     with: .color(color),
-                    style: StrokeStyle(lineWidth: 1.5, lineCap: .round)
+                    style: StrokeStyle(lineWidth: 1.8, lineCap: .round)
                 )
             } else {
                 let radius = 1.3 + Self.unit(seed, 4) * 1.1

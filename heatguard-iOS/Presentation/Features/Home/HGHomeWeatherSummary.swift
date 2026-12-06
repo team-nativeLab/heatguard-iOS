@@ -9,6 +9,7 @@ struct HGHomeWeatherSummary: View {
     static let bleedInset: CGFloat = 12
     /// 글자와 박스를 아래 "데이터 기록" 제목·카드와 같은 왼쪽 선에 맞춘다.
     static let contentInset: CGFloat = bleedInset
+    static let illustrationScale: CGFloat = 1.2
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -88,7 +89,11 @@ struct HGHomeWeatherSummary: View {
                             HGWeatherPrecipitationOverlay(kind: precipitation)
                         }
                     }
+                    // 왼쪽 온도·배지 칸 폭은 그대로 두고 그림만 오른쪽 기준으로 크게 보이게 한다.
+                    .scaleEffect(isCompact ? 1 : Self.illustrationScale, anchor: .trailing)
                     .offset(y: -2)
+                    // 온도가 길어 그림과 겹쳐도 글자·배지가 구름 위에 보이게 그림을 뒤로 보낸다.
+                    .zIndex(-1)
                 }
 
                 if weather.observationTimeText != nil || weather.observationStatusText != nil {
