@@ -68,8 +68,8 @@ struct HGWeatherPrecipitationCanvas: View {
     // 구름 그림이 반투명해 뒤가 비치므로 구름 아랫부분에서 시작해 빠져나오는 것처럼 보이게 한다.
     private static let emitTopRatio: CGFloat = 0.66
     private static let bottomFadeLength: CGFloat = 22
-    private static let rainColor = Color(red: 0.42, green: 0.6, blue: 0.93)
-    private static let snowColor = Color(red: 0.6, green: 0.73, blue: 0.94)
+    private static let rainColor = Color(red: 0.27, green: 0.48, blue: 0.9)
+    private static let snowColor = Color(red: 0.42, green: 0.6, blue: 0.92)
 
     // MARK: - 비
 
@@ -77,7 +77,7 @@ struct HGWeatherPrecipitationCanvas: View {
         let top = size.height * Self.emitTopRatio
         let fallDistance = size.height - top
         let isNear = layer == .near
-        let count = isNear ? 14 : 18
+        let count = isNear ? 16 : 20
         let wind: CGFloat = 0.2
 
         for index in 0 ..< count {
@@ -90,12 +90,12 @@ struct HGWeatherPrecipitationCanvas: View {
             let progress = cycleTime - cycle
             // 떨어질 때마다 가로 위치를 바꿔 같은 무늬가 반복되지 않게 한다.
             let startX = size.width * (0.12 + Self.unit(seed, 3, cycle: cycle) * 0.8)
-            let length = isNear ? 12 + Self.unit(seed, 4) * 6 : 6 + Self.unit(seed, 4) * 4
+            let length = isNear ? 15 + Self.unit(seed, 4) * 7 : 8 + Self.unit(seed, 4) * 5
             let headY = top + progress * (fallDistance + length)
             let head = CGPoint(x: startX - (headY - top) * wind, y: headY)
             let tail = CGPoint(x: head.x + length * wind, y: headY - length)
 
-            let opacity = (isNear ? 0.75 : 0.38) * Self.edgeFade(position: headY, top: top, bottom: size.height)
+            let opacity = (isNear ? 1 : 0.6) * Self.edgeFade(position: headY, top: top, bottom: size.height)
             guard opacity > 0.01 else { continue }
 
             var path = Path()
@@ -108,7 +108,7 @@ struct HGWeatherPrecipitationCanvas: View {
                     startPoint: tail,
                     endPoint: head
                 ),
-                style: StrokeStyle(lineWidth: isNear ? 1.5 : 1, lineCap: .round)
+                style: StrokeStyle(lineWidth: isNear ? 2.1 : 1.3, lineCap: .round)
             )
         }
     }
@@ -119,7 +119,7 @@ struct HGWeatherPrecipitationCanvas: View {
         let top = size.height * Self.emitTopRatio
         let fallDistance = size.height - top
         let isNear = layer == .near
-        let count = isNear ? 9 : 12
+        let count = isNear ? 10 : 14
 
         for index in 0 ..< count {
             let seed = index + layer.salt
@@ -134,21 +134,21 @@ struct HGWeatherPrecipitationCanvas: View {
             let sway = sin(time * (0.7 + Self.unit(seed, 5) * 0.6) + Self.unit(seed, 6) * .pi * 2) * swayAmount
             let center = CGPoint(x: baseX + sway, y: top + progress * fallDistance)
 
-            let opacity = (isNear ? 0.95 : 0.55) * Self.edgeFade(position: center.y, top: top, bottom: size.height)
+            let opacity = (isNear ? 1 : 0.8) * Self.edgeFade(position: center.y, top: top, bottom: size.height)
             guard opacity > 0.01 else { continue }
             let color = Self.snowColor.opacity(opacity)
 
             if isNear {
-                let radius = 3.2 + Self.unit(seed, 4) * 2.6
+                let radius = 4.4 + Self.unit(seed, 4) * 2.8
                 let direction: Double = Self.unit(seed, 7) > 0.5 ? 1 : -1
                 let rotation = time * (0.35 + Self.unit(seed, 8) * 0.4) * direction
                 context.stroke(
                     Self.crystalPath(center: center, radius: radius, rotation: rotation),
                     with: .color(color),
-                    style: StrokeStyle(lineWidth: 1, lineCap: .round)
+                    style: StrokeStyle(lineWidth: 1.5, lineCap: .round)
                 )
             } else {
-                let radius = 0.9 + Self.unit(seed, 4) * 0.9
+                let radius = 1.3 + Self.unit(seed, 4) * 1.1
                 let rect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
                 context.fill(Path(ellipseIn: rect), with: .color(color))
             }
