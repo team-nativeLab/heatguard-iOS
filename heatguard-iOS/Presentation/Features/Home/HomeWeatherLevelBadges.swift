@@ -55,7 +55,7 @@ struct HomeColdWaveUnavailableMessage: View {
                 .font(HGFont.regular(11, relativeTo: .caption))
                 .foregroundStyle(HGColor.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 26)
+                .padding(.horizontal, HGHomeWeatherSummary.contentInset)
                 .padding(.top, isCompact ? 8 : 12)
                 .padding(.bottom, isCompact ? 4 : 8)
                 .accessibilityIdentifier("home.coldWaveUnavailable")
