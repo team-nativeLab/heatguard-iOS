@@ -12,6 +12,8 @@ struct LoginView: View {
     @State private var isSubmitting = false
     @State private var requestError: HGErrorPresentation?
     @State private var keyboardHeight: CGFloat = 0
+    @State private var showsPasswordReset = false
+    @State private var noticeMessage: String?
 
     private let authenticationService = HGAuthenticationService()
     private let onAuthenticated: (TeamSession) -> Void
@@ -56,10 +58,13 @@ struct LoginView: View {
                             .font(HGFont.bold(25, relativeTo: .title))
                             .lineSpacing(5)
                             .fixedSize(horizontal: false, vertical: true)
-                        Text("팀 계정 이메일과 비밀번호로 로그인할 수 있어요")
-                            .font(HGFont.regular(14))
-                            .foregroundStyle(HGColor.secondaryText)
+                        // 비밀번호를 바꾼 직후에는 같은 자리에 안내를 보여 화면 높이를 늘리지 않는다.
+                        Text(noticeMessage ?? "팀 계정 이메일과 비밀번호로 로그인할 수 있어요")
+                            .font(noticeMessage == nil ? HGFont.regular(14) : HGFont.medium(14))
+                            .foregroundStyle(noticeMessage == nil ? HGColor.secondaryText : HGColor.primary)
+                            .fixedSize(horizontal: false, vertical: true)
                             .padding(.top, 8)
+                            .accessibilityIdentifier("login.subtitle")
                         VStack(spacing: isKeyboardVisible ? 24 : 26) {
                             HGTextField(title: "이메일", placeholder: "example@email.com", text: $email, inputType: .email)
                             HGTextField(
@@ -67,6 +72,17 @@ struct LoginView: View {
                                 errorMessage: requestError?.message, inputType: .currentPassword)
                         }
                         .padding(.top, isKeyboardVisible ? 14 : 31)
+                        Button("비밀번호를 잊으셨나요?") {
+                            UIApplication.shared.dismissKeyboard()
+                            showsPasswordReset = true
+                        }
+                        .font(HGFont.medium(12, relativeTo: .caption))
+                        .foregroundStyle(HGColor.secondaryText)
+                        .frame(minHeight: 36)
+                        .contentShape(Rectangle())
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.top, 4)
+                        .accessibilityIdentifier("login.forgotPassword")
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, fieldInset)
@@ -111,6 +127,14 @@ struct LoginView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .dismissKeyboardOnBackgroundTap()
+        .navigationDestination(isPresented: $showsPasswordReset) {
+            PasswordResetFlowView(initialEmail: email) { resetEmail in
+                email = resetEmail
+                password = ""
+                requestError = nil
+                noticeMessage = "비밀번호를 바꿨어요. 새 비밀번호로 로그인해주세요."
+            }
+        }
     }
 
     private func login() {
